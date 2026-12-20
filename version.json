@@ -1,0 +1,5 @@
+{
+  "version": "3.5.2",
+  "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
+  "notes": "国内免梯多镜像自动更新（GitHub Pages / Fastly / Gcore / raw 自动切换）"
+}
