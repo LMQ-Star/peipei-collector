@@ -68,13 +68,17 @@ namespace Pharm02Collector
         public string template { get; set; }
         public string zipName { get; set; }
         public string summary { get; set; }
+        public string email { get; set; }
+        public string subItemsText { get; set; }
     }
 
     public class FolderStatus
     {
         public List<Student> Submitted { get; set; }
+        public List<Student> Partial { get; set; }
         public List<Student> Missing { get; set; }
         public Dictionary<string, List<string>> FilesByStudent { get; set; }
+        public Dictionary<string, List<string>> MissingSubItemsByStudent { get; set; }
         public List<string> Files { get; set; }
         public List<string> PendingFiles { get; set; }
     }
@@ -422,6 +426,8 @@ namespace Pharm02Collector
     {
         public Student Student { get; set; }
         public bool IsSubmitted { get; set; }
+        public bool IsPartial { get; set; }
+        public string PillBadge { get; set; }
         public int FileCount { get; set; }
         public bool IsSelected { get; set; }
         public bool IsDragHover { get; set; }
@@ -448,6 +454,7 @@ namespace Pharm02Collector
             Color fill; Color border; Color fg; float bw = 1f;
             if (IsDragHover || IsSelected) { fill = Color.FromArgb(232, 242, 255); border = Color.FromArgb(0, 113, 227); fg = Color.FromArgb(0, 73, 153); bw = 1.8f; }
             else if (IsSubmitted) { fill = _hover ? Color.FromArgb(222, 244, 228) : Color.FromArgb(237, 248, 240); border = Color.FromArgb(190, 230, 199); fg = Color.FromArgb(25, 97, 43); }
+            else if (IsPartial) { fill = _hover ? Color.FromArgb(255, 240, 214) : Color.FromArgb(255, 248, 236); border = Color.FromArgb(252, 208, 136); fg = Color.FromArgb(178, 80, 0); }
             else { fill = _hover ? Color.FromArgb(255, 228, 226) : Color.FromArgb(255, 242, 241); border = Color.FromArgb(255, 208, 204); fg = Color.FromArgb(166, 0, 17); }
 
             using (GraphicsPath gp = DrawUtil.RoundRect(rect, 12f))
@@ -464,15 +471,17 @@ namespace Pharm02Collector
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                 e.Graphics.DrawString(Student.name, tf, tb, new RectangleF(33f, 0f, Width - 58f, Height), sf);
 
-            if (FileCount >= 2)
+            string badgeTxt = !string.IsNullOrEmpty(PillBadge) ? PillBadge : (FileCount >= 2 ? "×" + FileCount : "");
+            if (badgeTxt.Length > 0)
             {
-                RectangleF br = new RectangleF(Width - 32f, 12f, 23f, 18f);
+                float bW = badgeTxt.Length >= 3 ? 30f : 23f;
+                RectangleF br = new RectangleF(Width - bW - 8f, (Height - 18f) / 2f, bW, 18f);
                 using (GraphicsPath bp = DrawUtil.RoundRect(br, 9f))
                 using (SolidBrush bfb = new SolidBrush(Color.White))
                 using (SolidBrush btb = new SolidBrush(Color.FromArgb(178, 80, 0)))
                 using (Font bf = new Font("Microsoft YaHei UI", 7.5f, System.Drawing.FontStyle.Bold))
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                { e.Graphics.FillPath(bfb, bp); e.Graphics.DrawString("×" + FileCount, bf, btb, br, sf); }
+                { e.Graphics.FillPath(bfb, bp); e.Graphics.DrawString(badgeTxt, bf, btb, br, sf); }
             }
         }
     }
@@ -577,7 +586,7 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.5.2";
+        public const string APP_VERSION = "3.6.0";
         public const string CLASS_NAME = "药学02班";
         private static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" };
         private static readonly HashSet<string> DocExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".doc", ".wps", ".rtf" };
@@ -1089,24 +1098,82 @@ namespace Pharm02Collector
             });
         }
 
+        public static List<string> ParseSubItems(string raw)
+        {
+            List<string> list = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string part in Regex.Split(raw ?? "", @"[、，,;；\r\n]+"))
+            {
+                string t = part.Trim();
+                if (t.Length > 0 && !seen.Contains(t)) { seen.Add(t); list.Add(t); }
+            }
+            return list;
+        }
+
+        public static string MatchSubItem(List<string> subItems, string fileName, bool isImage)
+        {
+            if (subItems == null || subItems.Count == 0 || string.IsNullOrWhiteSpace(fileName)) return "";
+            string compact = Regex.Replace(fileName, @"\s+", "");
+            // Pass 1: direct sub-item name substring match
+            foreach (string item in subItems)
+            {
+                string ci = Regex.Replace(item, @"\s+", "");
+                if (ci.Length > 0 && compact.IndexOf(ci, StringComparison.OrdinalIgnoreCase) >= 0) return item;
+            }
+            // Pass 2: smart keyword heuristics for common practice assignment naming
+            bool has2 = compact.Contains("实践2") || compact.Contains("实践二") || compact.Contains("团辅");
+            bool has4 = compact.Contains("实践4") || compact.Contains("实践四");
+            bool hasProof = compact.Contains("证明") || compact.Contains("凭证") || compact.Contains("截图") || compact.Contains("打卡") || compact.Contains("照片");
+            bool hasReflect = compact.Contains("感想") || compact.Contains("心得") || compact.Contains("体会");
+            if (has2 && !hasProof)
+            {
+                foreach (string item in subItems) if (item.Contains("2") || item.Contains("二")) return item;
+            }
+            if (hasProof || (isImage && !hasReflect))
+            {
+                foreach (string item in subItems) if (item.Contains("证明") || item.Contains("材料") || item.Contains("截图")) return item;
+            }
+            if (has4 && hasReflect)
+            {
+                foreach (string item in subItems) if ((item.Contains("4") || item.Contains("四")) && item.Contains("感想")) return item;
+            }
+            if (has4)
+            {
+                foreach (string item in subItems) if (item.Contains("4") || item.Contains("四")) return item;
+            }
+            if (hasReflect)
+            {
+                foreach (string item in subItems) if (item.Contains("感想") || item.Contains("心得")) return item;
+            }
+            return "";
+        }
+
         public static NoticeInfo ParseNotice(string text) { return ParseNotice(text, CLASS_NAME); }
         public static NoticeInfo ParseNotice(string text, string groupName)
         {
             string grp = string.IsNullOrWhiteSpace(groupName) ? CLASS_NAME : groupName.Trim();
             string raw = (text ?? "").Trim();
-            NoticeInfo info = new NoticeInfo { taskName = "", deadline = "", template = "", zipName = "", summary = "" };
+            NoticeInfo info = new NoticeInfo { taskName = "", deadline = "", template = "", zipName = "", summary = "", email = "", subItemsText = "" };
             if (raw.Length == 0) return info;
             string flat = Regex.Replace(raw, @"\s+", " ");
             info.summary = flat.Length > 60 ? flat.Substring(0, 60) : flat;
+            Match em = Regex.Match(raw, @"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}");
+            if (em.Success) info.email = em.Value;
+            if (Regex.IsMatch(raw, @"实践\s*2\s*感想") && Regex.IsMatch(raw, @"实践\s*4\s*感想"))
+            {
+                info.taskName = "实践作业";
+                info.subItemsText = Regex.IsMatch(raw, @"证明|材料") ? "实践2感想、实践4感想、实践4证明" : "实践2感想、实践4感想";
+                info.template = "{学号}-{姓名}-{任务名}";
+            }
             Match bm = Regex.Match(raw, @"[《「]([^》」]{2,24})[》」]");
-            if (bm.Success) info.taskName = StripQuotes(bm.Groups[1].Value);
-            else
+            if (bm.Success && info.taskName.Length == 0) info.taskName = StripQuotes(bm.Groups[1].Value);
+            else if (info.taskName.Length == 0)
             {
                 Match tm = Regex.Match(raw, @"(?:收集|提交|上交|交一下|主题为|任务[：:]\s*)(?:本班|大家|全班)?(?:的)?([^，。；\n]{2,24})");
                 if (tm.Success) info.taskName = Regex.Replace(StripQuotes(tm.Groups[1].Value), @"\s*(?:word|pdf|excel|ppt|docx?|xlsx?|pptx?|文档|材料|附件)$", "", RegexOptions.IgnoreCase).Trim();
             }
-            Match dm = Regex.Match(raw, @"(?:于|在)?((?:今天|今晚|明天|明晚|后天|本周[一二三四五六日天]|下周[一二三四五六日天]|\d{1,2}月\d{1,2}[日号])[^，。；\n]{0,14}(?:前|之前|截止))");
-            if (dm.Success) info.deadline = StripQuotes(dm.Groups[1].Value);
+            Match dm = Regex.Match(raw, @"(?:于|在)?((?:今天|今晚|明天|明晚|后天|本周[一二三四五六日天]|下周[一二三四五六日天]|\d{1,2}\s*月\s*\d{1,2}\s*[日号])[^，。；\n]{0,14}(?:前|之前|截止))");
+            if (dm.Success) info.deadline = Regex.Replace(StripQuotes(dm.Groups[1].Value), @"\s+", "");
             Regex tplRx = new Regex(@"(?:个人文件|文件|附件|文档|截图|图片)?\s*命名(?:为|格式|要求)?[：:是为\s]*[“""「《]?([^”""」》，。；\n]{3,36})");
             foreach (Match m in tplRx.Matches(raw))
             {
@@ -1117,13 +1184,15 @@ namespace Pharm02Collector
             }
             Match zm = Regex.Match(raw, @"(?:压缩包|打包|总文件|文件夹)(?:命名|名称|名)?(?:为|要求)?[：:是为\s]*[“""「《]?([^”""」》，。；\n]{2,40})");
             if (zm.Success) info.zipName = Regex.Replace(Regex.Replace(StripQuotes(zm.Groups[1].Value), @"专业班级|班级|[Xx某]{1,2}班", grp), @"\.(?:zip|rar|7z)$", "", RegexOptions.IgnoreCase).Trim();
-            else if (info.taskName.Length > 0) info.zipName = grp + "-" + Sanitize(info.taskName);
+            else if (info.taskName.Length > 0) info.zipName = grp + (info.subItemsText.Length > 0 ? Sanitize(info.taskName) : "-" + Sanitize(info.taskName));
             return info;
         }
 
-        public static FolderStatus ScanFolder(List<Student> roster, string taskDir)
+        public static FolderStatus ScanFolder(List<Student> roster, string taskDir) { return ScanFolder(roster, taskDir, null); }
+        public static FolderStatus ScanFolder(List<Student> roster, string taskDir, List<string> subItems)
         {
             Dictionary<string, List<string>> map = new Dictionary<string, List<string>>();
+            Dictionary<string, List<string>> missingMap = new Dictionary<string, List<string>>();
             List<string> files = new List<string>(); List<string> pendingFiles = new List<string>();
             if (Directory.Exists(taskDir))
             {
@@ -1137,22 +1206,70 @@ namespace Pharm02Collector
                 string pDir = Path.Combine(taskDir, "_待确认");
                 if (Directory.Exists(pDir)) { foreach (string f in Directory.GetFiles(pDir)) if (!IsJunk(Path.GetFileName(f))) pendingFiles.Add(f); pendingFiles.Sort(StringComparer.OrdinalIgnoreCase); }
             }
-            List<Student> submitted = new List<Student>(); List<Student> missing = new List<Student>();
-            foreach (Student s in roster) { if (map.ContainsKey(StudentKey(s))) submitted.Add(s); else missing.Add(s); }
-            return new FolderStatus { Submitted = submitted, Missing = missing, FilesByStudent = map, Files = files, PendingFiles = pendingFiles };
-        }
-
-        private static string CsvEscape(string s) { return "\"" + (s ?? "").Replace("\"", "\"\"") + "\""; }
-        public static string ExportCsv(List<Student> roster, string taskDir, string csvPath)
-        {
-            FolderStatus st = ScanFolder(roster, taskDir); StringBuilder sb = new StringBuilder();
-            sb.AppendLine("\"序号\",\"学号\",\"姓名\",\"状态\",\"文件\"");
+            bool multi = subItems != null && subItems.Count > 0;
+            List<Student> submitted = new List<Student>(); List<Student> partial = new List<Student>(); List<Student> missing = new List<Student>();
             foreach (Student s in roster)
             {
                 string k = StudentKey(s);
-                bool done = st.FilesByStudent.ContainsKey(k);
-                List<string> names = new List<string>(); if (done) foreach (string p in st.FilesByStudent[k]) names.Add(Path.GetFileName(p));
-                sb.AppendLine(string.Join(",", new string[] { CsvEscape(s.index.ToString()), CsvEscape(s.id ?? ""), CsvEscape(s.name), CsvEscape(done ? "已交" : "未交"), CsvEscape(string.Join(" | ", names.ToArray())) }));
+                if (!map.ContainsKey(k))
+                {
+                    missing.Add(s);
+                    if (multi) missingMap[k] = new List<string>(subItems);
+                    continue;
+                }
+                if (!multi) { submitted.Add(s); continue; }
+                HashSet<string> covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string fp in map[k])
+                {
+                    string tag = MatchSubItem(subItems, Path.GetFileName(fp), IsImage(fp));
+                    if (tag.Length > 0) covered.Add(tag);
+                }
+                List<string> missItems = new List<string>();
+                foreach (string item in subItems) if (!covered.Contains(item)) missItems.Add(item);
+                if (missItems.Count == 0) submitted.Add(s);
+                else { partial.Add(s); missingMap[k] = missItems; }
+            }
+            return new FolderStatus { Submitted = submitted, Partial = partial, Missing = missing, FilesByStudent = map, MissingSubItemsByStudent = missingMap, Files = files, PendingFiles = pendingFiles };
+        }
+
+        private static string CsvEscape(string s) { return "\"" + (s ?? "").Replace("\"", "\"\"") + "\""; }
+        public static string ExportCsv(List<Student> roster, string taskDir, string csvPath) { return ExportCsv(roster, taskDir, csvPath, null); }
+        public static string ExportCsv(List<Student> roster, string taskDir, string csvPath, List<string> subItems)
+        {
+            FolderStatus st = ScanFolder(roster, taskDir, subItems); StringBuilder sb = new StringBuilder();
+            bool multi = subItems != null && subItems.Count > 0;
+            if (!multi)
+            {
+                sb.AppendLine("\"序号\",\"学号\",\"姓名\",\"状态\",\"文件\"");
+                foreach (Student s in roster)
+                {
+                    string k = StudentKey(s);
+                    bool done = st.FilesByStudent.ContainsKey(k);
+                    List<string> names = new List<string>(); if (done) foreach (string p in st.FilesByStudent[k]) names.Add(Path.GetFileName(p));
+                    sb.AppendLine(string.Join(",", new string[] { CsvEscape(s.index.ToString()), CsvEscape(s.id ?? ""), CsvEscape(s.name), CsvEscape(done ? "已交" : "未交"), CsvEscape(string.Join(" | ", names.ToArray())) }));
+                }
+            }
+            else
+            {
+                List<string> header = new List<string> { CsvEscape("序号"), CsvEscape("学号"), CsvEscape("姓名") };
+                foreach (string item in subItems) header.Add(CsvEscape(item));
+                header.Add(CsvEscape("完成数")); header.Add(CsvEscape("状态")); header.Add(CsvEscape("文件"));
+                sb.AppendLine(string.Join(",", header.ToArray()));
+                foreach (Student s in roster)
+                {
+                    string k = StudentKey(s);
+                    List<string> stuFiles = st.FilesByStudent.ContainsKey(k) ? st.FilesByStudent[k] : new List<string>();
+                    List<string> missItems = st.MissingSubItemsByStudent.ContainsKey(k) ? st.MissingSubItemsByStudent[k] : new List<string>();
+                    HashSet<string> missSet = new HashSet<string>(missItems, StringComparer.OrdinalIgnoreCase);
+                    List<string> row = new List<string> { CsvEscape(s.index.ToString()), CsvEscape(s.id ?? ""), CsvEscape(s.name) };
+                    int got = 0;
+                    foreach (string item in subItems) { bool ok = !missSet.Contains(item); if (ok) got++; row.Add(CsvEscape(ok ? "已交" : "未交")); }
+                    row.Add(CsvEscape(got + "/" + subItems.Count));
+                    row.Add(CsvEscape(got == subItems.Count ? "全齐" : (stuFiles.Count > 0 ? "缺项" : "未交")));
+                    List<string> names = new List<string>(); foreach (string p in stuFiles) names.Add(Path.GetFileName(p));
+                    row.Add(CsvEscape(string.Join(" | ", names.ToArray())));
+                    sb.AppendLine(string.Join(",", row.ToArray()));
+                }
             }
             string parent = Path.GetDirectoryName(csvPath); if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
             File.WriteAllText(csvPath, sb.ToString(), new UTF8Encoding(true));
@@ -1213,8 +1330,9 @@ namespace Pharm02Collector
             return renamed;
         }
 
-        public static int UnpackZipIntoTask(string zipPath, string taskDir, List<Student> roster, string template, string taskName, out string lastSaved) { return UnpackZipIntoTask(zipPath, taskDir, roster, template, taskName, CLASS_NAME, out lastSaved); }
-        public static int UnpackZipIntoTask(string zipPath, string taskDir, List<Student> roster, string template, string taskName, string groupName, out string lastSaved)
+        public static int UnpackZipIntoTask(string zipPath, string taskDir, List<Student> roster, string template, string taskName, out string lastSaved) { return UnpackZipIntoTask(zipPath, taskDir, roster, template, taskName, CLASS_NAME, null, out lastSaved); }
+        public static int UnpackZipIntoTask(string zipPath, string taskDir, List<Student> roster, string template, string taskName, string groupName, out string lastSaved) { return UnpackZipIntoTask(zipPath, taskDir, roster, template, taskName, groupName, null, out lastSaved); }
+        public static int UnpackZipIntoTask(string zipPath, string taskDir, List<Student> roster, string template, string taskName, string groupName, List<string> subItems, out string lastSaved)
         {
             lastSaved = ""; int count = 0; Directory.CreateDirectory(taskDir); string pendingDir = Path.Combine(taskDir, "_待确认");
             using (FileStream fs = File.OpenRead(zipPath))
@@ -1227,8 +1345,9 @@ namespace Pharm02Collector
                     string baseName = Path.GetFileName(norm); if (IsJunk(baseName) || baseName == "00_提交情况清单.txt") continue;
                     Student stu = MatchStudent(roster, baseName);
                     if (stu == null) { string[] parts = norm.Split('/'); for (int i = parts.Length - 2; i >= 0 && stu == null; i--) stu = MatchStudent(roster, parts[i]); }
+                    string subTag = (subItems != null && subItems.Count > 0) ? MatchSubItem(subItems, norm, IsImage(baseName)) : "";
                     string dest = stu != null
-                        ? NextAvailablePath(taskDir, template, stu, taskName, Path.GetExtension(baseName), groupName)
+                        ? NextAvailablePath(taskDir, template, stu, subTag.Length > 0 ? subTag : taskName, Path.GetExtension(baseName), groupName)
                         : NextUniqueStemPath(pendingDir, "待确认_" + DateTime.Now.ToString("HHmmss") + "_" + Sanitize(Path.GetFileNameWithoutExtension(baseName)), Path.GetExtension(baseName));
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     e.ExtractToFile(dest, true); lastSaved = dest; count++;
@@ -1455,7 +1574,9 @@ namespace Pharm02Collector
         private GroupProfile _activeGroup;
         private List<Student> _roster;
         private string _saveRoot, _template, _manifestUrl;
-        private string _deadline = "", _customZipName = "", _activeView = "overview", _rosterFilter = "all";
+        private string _deadline = "", _customZipName = "", _targetEmail = "", _activeSubItem = "", _activeView = "overview", _rosterFilter = "all";
+        private List<string> _subItems = new List<string>();
+        private readonly Panel _subItemBar;
         private string _selectedStudentId = "", _pendingFilePath = "", _latestImagePath = "", _lastSavedPath = "";
         private readonly HashSet<string> _selectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool _paused = false, _converting = false;
@@ -1718,11 +1839,14 @@ namespace Pharm02Collector
             _dropZone = new DropZoneCard { Dock = DockStyle.Top, Height = 136 };
             _dropZone.Click += delegate { PickFilesAndImport(); };
 
+            _subItemBar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = _bg, Visible = false };
+
             _rosterGrid = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = _bg, Padding = new Padding(0, 8, 0, 10) };
 
             _viewOverview.Controls.Add(_rosterGrid);
             _viewOverview.Controls.Add(_selBanner);
             _viewOverview.Controls.Add(_actionStrip);
+            _viewOverview.Controls.Add(_subItemBar);
             _viewOverview.Controls.Add(_dropZone);
             _viewOverview.Controls.Add(_ovFormatBanner);
             _viewOverview.Controls.Add(_heroCard);
@@ -2634,11 +2758,49 @@ namespace Pharm02Collector
             LayoutFormatBanner(banner, lbl, cmb, btn);
         }
 
+        private string ResolveTaskTagForFile(string fileName, bool isImage)
+        {
+            if (_subItems.Count == 0) return _inTask.Value;
+            if (!string.IsNullOrEmpty(_activeSubItem)) return _activeSubItem;
+            string hit = Core.MatchSubItem(_subItems, fileName, isImage);
+            return hit.Length > 0 ? hit : _inTask.Value;
+        }
+
+        private void RebuildSubItemBar()
+        {
+            _subItemBar.Controls.Clear();
+            _subItemBar.Visible = _subItems.Count > 0;
+            if (_subItems.Count == 0) return;
+
+            AppleButton btnExit = new AppleButton { Text = "退出多材料", Subtle = true, CornerRadius = 7, Dock = DockStyle.Right, Width = 88, Font = new Font("Microsoft YaHei UI", 8.5f) };
+            btnExit.Click += delegate { _subItems.Clear(); _activeSubItem = ""; RebuildSubItemBar(); RefreshAll("已退出多材料模式"); };
+            _subItemBar.Controls.Add(btnExit);
+
+            FlowLayoutPanel flow = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = _bg, WrapContents = false, Padding = new Padding(0, 5, 0, 0) };
+            flow.Controls.Add(new Label { Text = "当前收：", ForeColor = _muted, AutoSize = true, Margin = new Padding(2, 6, 4, 0) });
+
+            AppleButton bAuto = new AppleButton { Text = "自动识别", Pill = true, Selected = string.IsNullOrEmpty(_activeSubItem), Size = new System.Drawing.Size(78, 28), Margin = new Padding(0, 0, 6, 0), Font = new Font("Microsoft YaHei UI", 8.5f) };
+            bAuto.Click += delegate { _activeSubItem = ""; RebuildSubItemBar(); };
+            flow.Controls.Add(bAuto);
+
+            foreach (string item in _subItems)
+            {
+                string captured = item;
+                AppleButton bItem = new AppleButton { Text = item, Pill = true, Selected = _activeSubItem == item, Size = new System.Drawing.Size(Math.Max(78, item.Length * 15 + 22), 28), Margin = new Padding(0, 0, 6, 0), Font = new Font("Microsoft YaHei UI", 8.5f) };
+                bItem.Click += delegate { _activeSubItem = captured; RebuildSubItemBar(); };
+                flow.Controls.Add(bItem);
+            }
+            _subItemBar.Controls.Add(flow);
+            flow.BringToFront();
+        }
+
         private void RefreshAll(string msg)
         {
-            FolderStatus st = Core.ScanFolder(_roster, GetTaskDir(false));
+            FolderStatus st = Core.ScanFolder(_roster, GetTaskDir(false), _subItems);
             List<HistoryEntry> hist = Core.LoadHistory(_historyPath);
             FormatAnalysis fa = Core.AnalyzeFormats(st.Files);
+            bool multi = _subItems.Count > 0;
+            int notComplete = st.Missing.Count + st.Partial.Count;
 
             HashSet<string> existingSet = new HashSet<string>(st.Files, StringComparer.OrdinalIgnoreCase);
             _selectedFiles.RemoveWhere(delegate(string p) { return !existingSet.Contains(p); });
@@ -2647,10 +2809,13 @@ namespace Pharm02Collector
             _navPending.Badge = st.PendingFiles.Count > 0 ? st.PendingFiles.Count.ToString() : "";
             _navPending.AmberBadge = st.PendingFiles.Count > 0; _navPending.Invalidate();
             _navHistory.Badge = hist.Count > 0 ? hist.Count.ToString() : ""; _navHistory.Invalidate();
-            _navOverview.Badge = st.Missing.Count > 0 ? st.Missing.Count.ToString() : ""; _navOverview.Invalidate();
+            _navOverview.Badge = notComplete > 0 ? notComplete.ToString() : ""; _navOverview.Invalidate();
 
-            _lblCount.Text = string.Format("已收 {0} / {1}  ·  未交 {2} 人", st.Submitted.Count, _roster.Count, st.Missing.Count);
-            _lblCount.ForeColor = st.Missing.Count == 0 && _roster.Count > 0 ? _green : _text;
+            if (multi)
+                _lblCount.Text = string.Format("全齐 {0} / {1}  ·  缺项 {2}  ·  未交 {3}", st.Submitted.Count, _roster.Count, st.Partial.Count, st.Missing.Count);
+            else
+                _lblCount.Text = string.Format("已收 {0} / {1}  ·  未交 {2} 人", st.Submitted.Count, _roster.Count, st.Missing.Count);
+            _lblCount.ForeColor = notComplete == 0 && _roster.Count > 0 ? _green : _text;
             _progress.Value = _roster.Count > 0 ? (int)Math.Round(100.0 * st.Submitted.Count / _roster.Count) : 0;
             if (!string.IsNullOrEmpty(msg)) _lblFeedback.Text = msg;
             _hasUndo = !string.IsNullOrEmpty(_lastSavedPath) && File.Exists(_lastSavedPath);
@@ -2664,8 +2829,8 @@ namespace Pharm02Collector
             UpdateFormatBanner(_galFormatBanner, _galFormatLbl, _galFormatCmb, _galFormatBtn, fa);
 
             // Live filter pill counts
-            _fltMissing.Text = "未交 " + st.Missing.Count;
-            _fltDone.Text = "已交 " + st.Submitted.Count;
+            _fltMissing.Text = multi ? ("未齐 " + notComplete) : ("未交 " + st.Missing.Count);
+            _fltDone.Text = multi ? ("全齐 " + st.Submitted.Count) : ("已交 " + st.Submitted.Count);
             _fltAll.Text = "全部 " + _roster.Count;
             _fltAll.Selected = _rosterFilter == "all";
             _fltMissing.Selected = _rosterFilter == "missing";
@@ -2729,22 +2894,35 @@ namespace Pharm02Collector
             return pill;
         }
 
-        // 未交优先排序，查漏一眼看清
+        // 未交 -> 缺项 -> 全齐 排序，查漏一眼看清
         private void RebuildRosterGrid(FolderStatus st)
         {
             _rosterGrid.SuspendLayout();
             _rosterGrid.Controls.Clear();
             List<Student> ordered = new List<Student>();
-            if (_rosterFilter == "missing") ordered.AddRange(st.Missing);
+            if (_rosterFilter == "missing") { ordered.AddRange(st.Missing); ordered.AddRange(st.Partial); }
             else if (_rosterFilter == "done") ordered.AddRange(st.Submitted);
-            else { ordered.AddRange(st.Missing); ordered.AddRange(st.Submitted); }
+            else { ordered.AddRange(st.Missing); ordered.AddRange(st.Partial); ordered.AddRange(st.Submitted); }
+
+            bool multi = _subItems.Count > 0;
+            HashSet<string> fullSet = new HashSet<string>(); foreach (Student fs in st.Submitted) fullSet.Add(Core.StudentKey(fs));
+            HashSet<string> partSet = new HashSet<string>(); foreach (Student ps in st.Partial) partSet.Add(Core.StudentKey(ps));
 
             foreach (Student s in ordered)
             {
                 string k = Core.StudentKey(s);
-                bool done = st.FilesByStudent.ContainsKey(k);
-                _rosterGrid.Controls.Add(CreateStudentPill(s, done, done ? st.FilesByStudent[k].Count : 0, k == _selectedStudentId, delegate(Student picked)
-                { string pk = Core.StudentKey(picked); _selectedStudentId = _selectedStudentId == pk ? "" : pk; RefreshAll(""); }, true));
+                bool hasAny = st.FilesByStudent.ContainsKey(k);
+                bool isFull = fullSet.Contains(k);
+                bool isPart = partSet.Contains(k);
+                StudentPill pill = CreateStudentPill(s, isFull, hasAny ? st.FilesByStudent[k].Count : 0, k == _selectedStudentId, delegate(Student picked)
+                { string pk = Core.StudentKey(picked); _selectedStudentId = _selectedStudentId == pk ? "" : pk; RefreshAll(""); }, true);
+                pill.IsPartial = isPart;
+                if (multi && (isPart || isFull))
+                {
+                    int missCnt = st.MissingSubItemsByStudent.ContainsKey(k) ? st.MissingSubItemsByStudent[k].Count : 0;
+                    if (isPart) pill.PillBadge = (_subItems.Count - missCnt) + "/" + _subItems.Count;
+                }
+                _rosterGrid.Controls.Add(pill);
             }
             _rosterGrid.ResumeLayout();
             LayoutRosterPills(_rosterGrid, 4, 168);
@@ -2898,6 +3076,14 @@ namespace Pharm02Collector
             _pendingTitle.Text = string.Format("({0} 待处理) {1}", st.PendingFiles.Count, Path.GetFileName(_pendingFilePath));
             _pendingStudentsFlow.SuspendLayout(); _pendingStudentsFlow.Controls.Clear();
             foreach (Student s in st.Missing) _pendingStudentsFlow.Controls.Add(CreateStudentPill(s, false, 0, false, delegate(Student picked) { AssignPendingTo(picked); }, false));
+            foreach (Student s in st.Partial)
+            {
+                StudentPill pp = CreateStudentPill(s, false, st.FilesByStudent[Core.StudentKey(s)].Count, false, delegate(Student picked) { AssignPendingTo(picked); }, false);
+                pp.IsPartial = true;
+                int mc = st.MissingSubItemsByStudent.ContainsKey(Core.StudentKey(s)) ? st.MissingSubItemsByStudent[Core.StudentKey(s)].Count : 0;
+                pp.PillBadge = (_subItems.Count - mc) + "/" + _subItems.Count;
+                _pendingStudentsFlow.Controls.Add(pp);
+            }
             foreach (Student s in st.Submitted) _pendingStudentsFlow.Controls.Add(CreateStudentPill(s, true, st.FilesByStudent[Core.StudentKey(s)].Count, false, delegate(Student picked) { AssignPendingTo(picked); }, false));
             _pendingStudentsFlow.ResumeLayout();
             LayoutRosterPills(_pendingStudentsFlow, 2, 156);
@@ -2975,7 +3161,7 @@ namespace Pharm02Collector
                         try
                         {
                             string lastSaved;
-                            int n = Core.UnpackZipIntoTask(p, dir, _roster, _template, _inTask.Value, _activeGroup.name, out lastSaved);
+                            int n = Core.UnpackZipIntoTask(p, dir, _roster, _template, _inTask.Value, _activeGroup.name, _subItems, out lastSaved);
                             _lastSavedPath = "";
                             if (!string.IsNullOrEmpty(lastSaved)) SetThumbImage(_heroThumb, lastSaved, true);
                             zipCount += n;
@@ -3010,7 +3196,8 @@ namespace Pharm02Collector
             if (stu == null && allowChatDetect) stu = Core.DetectActiveStudent(_roster, _lastChatHwnd);
             if (stu != null)
             {
-                string dest = Core.NextAvailablePath(dir, _template, stu, _inTask.Value, Path.GetExtension(origName), _activeGroup.name);
+                string tag = ResolveTaskTagForFile(origName, Core.IsImage(origName));
+                string dest = Core.NextAvailablePath(dir, _template, stu, tag, Path.GetExtension(origName), _activeGroup.name);
                 File.Copy(srcPath, dest, true); _lastSavedPath = dest; return 1;
             }
             string pDir = Path.Combine(dir, "_待确认"); Directory.CreateDirectory(pDir);
@@ -3024,7 +3211,8 @@ namespace Pharm02Collector
             Student stu = forced ?? Core.DetectActiveStudent(_roster, _lastChatHwnd);
             if (stu != null)
             {
-                string dest = Core.NextAvailablePath(dir, _template, stu, _inTask.Value, ".png", _activeGroup.name);
+                string tag = ResolveTaskTagForFile("截图.png", true);
+                string dest = Core.NextAvailablePath(dir, _template, stu, tag, ".png", _activeGroup.name);
                 img.Save(dest, ImageFormat.Png); _lastSavedPath = dest; SetThumbImage(_heroThumb, dest, true); RefreshAll("已自动保存：" + Path.GetFileName(dest));
             }
             else
@@ -3038,7 +3226,9 @@ namespace Pharm02Collector
         private void AssignPendingTo(Student stu)
         {
             if (string.IsNullOrEmpty(_pendingFilePath) || !File.Exists(_pendingFilePath)) return;
-            string dest = Core.NextAvailablePath(GetTaskDir(true), _template, stu, _inTask.Value, Path.GetExtension(_pendingFilePath), _activeGroup.name);
+            string pName = Path.GetFileName(_pendingFilePath);
+            string tag = ResolveTaskTagForFile(pName, Core.IsImage(pName));
+            string dest = Core.NextAvailablePath(GetTaskDir(true), _template, stu, tag, Path.GetExtension(_pendingFilePath), _activeGroup.name);
             File.Move(_pendingFilePath, dest); _lastSavedPath = dest; SetThumbImage(_heroThumb, dest, true); RefreshAll("已归属：" + Path.GetFileName(dest));
         }
 
@@ -3074,14 +3264,15 @@ namespace Pharm02Collector
         private void ExportCsvAction()
         {
             string tName = Core.Sanitize(_inTask.Value); if (string.IsNullOrEmpty(tName)) tName = "资料汇总";
-            string csvPath = Path.Combine(_saveRoot, Core.Sanitize(_activeGroup.name) + "-" + tName + "-核对表.csv");
-            Core.ExportCsv(_roster, GetTaskDir(false), csvPath); RefreshAll("已导出 CSV：" + Path.GetFileName(csvPath));
+            string suffix = _subItems.Count > 0 ? "-打分核对表.csv" : "-核对表.csv";
+            string csvPath = Path.Combine(_saveRoot, Core.Sanitize(_activeGroup.name) + "-" + tName + suffix);
+            Core.ExportCsv(_roster, GetTaskDir(false), csvPath, _subItems); RefreshAll("已导出 CSV：" + Path.GetFileName(csvPath));
             Process.Start("explorer.exe", "/select,\"" + csvPath + "\"");
         }
 
         private void ExportZip()
         {
-            string dir = GetTaskDir(false); FolderStatus st = Core.ScanFolder(_roster, dir);
+            string dir = GetTaskDir(false); FolderStatus st = Core.ScanFolder(_roster, dir, _subItems);
             if (st.Files.Count == 0 && st.PendingFiles.Count == 0) { RefreshAll("当前文件夹还没有文件"); return; }
             if (st.Files.Count == 0)
             {
@@ -3103,45 +3294,96 @@ namespace Pharm02Collector
                 string cover = (!string.IsNullOrEmpty(_latestImagePath) && File.Exists(_latestImagePath)) ? _latestImagePath : "";
                 if (cover == "") foreach (string f in st.Files) if (Core.IsImage(f)) { cover = f; break; }
                 string thumbPath = cover != "" ? Core.MakeThumb(cover, Path.Combine(_thumbsDir, "export_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".jpg"), 140) : "";
-                List<string> missNames = new List<string>(); foreach (Student s in st.Missing) missNames.Add(s.name);
+                List<string> missNames = new List<string>();
+                foreach (Student s in st.Missing) missNames.Add(s.name);
+                foreach (Student s in st.Partial) missNames.Add(s.name + "(缺项)");
                 Core.AddHistory(_historyPath, new HistoryEntry { time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), taskName = tName, summary = _inSummary.Value.Trim(), submittedCount = st.Submitted.Count, totalCount = _roster.Count, missingNames = missNames.ToArray(), zipPath = zipPath, thumbPath = thumbPath });
                 RefreshAll("已打包并记录：" + Path.GetFileName(zipPath));
                 Process.Start("explorer.exe", "/select,\"" + zipPath + "\"");
+                if (!string.IsNullOrEmpty(_targetEmail)) ShowEmailHelperDialog(zipPath, st);
             }
             catch (Exception ex) { RefreshAll("打包失败：" + ex.Message); }
         }
 
+        private void ShowEmailHelperDialog(string zipPath, FolderStatus st)
+        {
+            string subject = Core.Sanitize(_activeGroup.name) + "实践作业材料";
+            string body = string.Format("老师您好！\r\n这是{0}本次实践作业的汇总材料，共包含以下 5 项文件：\r\n1. {1}\r\n2. 实践1-4 心理健康实践课程打分表.xlsx（可参考本软件导出的核对表填写）\r\n3. 实践2方案.wps\r\n4. 实践2签到表.wps\r\n5. 实践2现场照片.docx\r\n\r\n当前全齐：{2} / {3} 人。\r\n辛苦老师查收！", _activeGroup.name, Path.GetFileName(zipPath), st.Submitted.Count, _roster.Count);
+
+            Form dlg = new Form { Text = "发邮箱助手", ClientSize = new System.Drawing.Size(500, 326), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
+            dlg.Controls.Add(new Label { Text = "收件邮箱：" + _targetEmail, Font = new Font("Microsoft YaHei UI", 10f, System.Drawing.FontStyle.Bold), ForeColor = _text, Location = new System.Drawing.Point(20, 18), AutoSize = true });
+            dlg.Controls.Add(new Label { Text = "邮件主题：" + subject, ForeColor = _muted, Location = new System.Drawing.Point(20, 48), AutoSize = true });
+            TextBox tb = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = body, Location = new System.Drawing.Point(20, 74), Size = new System.Drawing.Size(460, 186) };
+            dlg.Controls.Add(tb);
+
+            AppleButton bMail = new AppleButton { Text = "复制邮箱", Primary = true, Pill = true, Location = new System.Drawing.Point(20, 272), Size = new System.Drawing.Size(118, 36) };
+            bMail.Click += delegate { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText(_targetEmail); _lblFeedback.Text = "已复制邮箱：" + _targetEmail; };
+            AppleButton bBody = new AppleButton { Text = "复制主题与正文", CornerRadius = 10, Location = new System.Drawing.Point(148, 272), Size = new System.Drawing.Size(138, 36) };
+            bBody.Click += delegate { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText("主题：" + subject + "\r\n\r\n" + body); _lblFeedback.Text = "已复制邮件主题与正文"; };
+            AppleButton bLoc = new AppleButton { Text = "定位压缩包", CornerRadius = 10, Location = new System.Drawing.Point(296, 272), Size = new System.Drawing.Size(108, 36) };
+            bLoc.Click += delegate { Process.Start("explorer.exe", "/select,\"" + zipPath + "\""); };
+            AppleButton bClose = new AppleButton { Text = "完成", CornerRadius = 10, Location = new System.Drawing.Point(414, 272), Size = new System.Drawing.Size(66, 36) };
+            bClose.Click += delegate { dlg.Close(); };
+            dlg.Controls.Add(bMail); dlg.Controls.Add(bBody); dlg.Controls.Add(bLoc); dlg.Controls.Add(bClose);
+            dlg.ShowDialog(this);
+        }
+
         private void ShowNoticeDialog()
         {
-            Form dlg = new Form { Text = "识别通知要求", ClientSize = new System.Drawing.Size(480, 390), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            Form dlg = new Form { Text = "识别通知要求", ClientSize = new System.Drawing.Size(520, 496), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
             dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
-            dlg.Controls.Add(new Label { Text = "粘贴老师或学院发的通知文字（截图可用微信提取文字后粘入）", ForeColor = _muted, Location = new System.Drawing.Point(20, 14), AutoSize = true });
-            TextBox tbRaw = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Location = new System.Drawing.Point(20, 38), Size = new System.Drawing.Size(440, 112) };
-            dlg.Controls.Add(tbRaw);
-            dlg.Controls.Add(new Label { Text = "任务名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 170), AutoSize = true });
-            AppleInput inT = new AppleInput { Location = new System.Drawing.Point(94, 162), Size = new System.Drawing.Size(366, 34) };
-            dlg.Controls.Add(new Label { Text = "截止时间", ForeColor = _muted, Location = new System.Drawing.Point(20, 210), AutoSize = true });
-            AppleInput inD = new AppleInput { Location = new System.Drawing.Point(94, 202), Size = new System.Drawing.Size(366, 34) };
-            dlg.Controls.Add(new Label { Text = "命名格式", ForeColor = _muted, Location = new System.Drawing.Point(20, 250), AutoSize = true });
-            AppleInput inTpl = new AppleInput { Location = new System.Drawing.Point(94, 242), Size = new System.Drawing.Size(366, 34) };
-            dlg.Controls.Add(new Label { Text = "压缩包名", ForeColor = _muted, Location = new System.Drawing.Point(20, 290), AutoSize = true });
-            AppleInput inZ = new AppleInput { Location = new System.Drawing.Point(94, 282), Size = new System.Drawing.Size(366, 34) };
-            dlg.Controls.Add(inT); dlg.Controls.Add(inD); dlg.Controls.Add(inTpl); dlg.Controls.Add(inZ);
+            dlg.Controls.Add(new Label { Text = "粘贴通知文字（也可直接点右侧一键模板）", ForeColor = _muted, Location = new System.Drawing.Point(20, 16), AutoSize = true });
+            AppleButton bPreset = new AppleButton { Text = "套用「心理实践作业」模板", Amber = true, CornerRadius = 8, Location = new System.Drawing.Point(304, 10), Size = new System.Drawing.Size(196, 30), Font = new Font("Microsoft YaHei UI", 8.5f, System.Drawing.FontStyle.Bold) };
+            dlg.Controls.Add(bPreset);
 
+            TextBox tbRaw = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Location = new System.Drawing.Point(20, 46), Size = new System.Drawing.Size(480, 106) };
+            dlg.Controls.Add(tbRaw);
+            dlg.Controls.Add(new Label { Text = "任务名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 174), AutoSize = true });
+            AppleInput inT = new AppleInput { Location = new System.Drawing.Point(104, 166), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "截止时间", ForeColor = _muted, Location = new System.Drawing.Point(20, 216), AutoSize = true });
+            AppleInput inD = new AppleInput { Location = new System.Drawing.Point(104, 208), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "多材料子项", ForeColor = _muted, Location = new System.Drawing.Point(20, 258), AutoSize = true });
+            AppleInput inSub = new AppleInput { Value = string.Join("、", _subItems.ToArray()), Location = new System.Drawing.Point(104, 250), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "命名格式", ForeColor = _muted, Location = new System.Drawing.Point(20, 300), AutoSize = true });
+            AppleInput inTpl = new AppleInput { Location = new System.Drawing.Point(104, 292), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "压缩包名", ForeColor = _muted, Location = new System.Drawing.Point(20, 342), AutoSize = true });
+            AppleInput inZ = new AppleInput { Location = new System.Drawing.Point(104, 334), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "发给邮箱", ForeColor = _muted, Location = new System.Drawing.Point(20, 384), AutoSize = true });
+            AppleInput inEmail = new AppleInput { Value = _targetEmail, Location = new System.Drawing.Point(104, 376), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(inT); dlg.Controls.Add(inD); dlg.Controls.Add(inSub); dlg.Controls.Add(inTpl); dlg.Controls.Add(inZ); dlg.Controls.Add(inEmail);
+
+            bPreset.Click += delegate
+            {
+                inT.Value = "实践作业";
+                inD.Value = "12月26号前";
+                inSub.Value = "实践2感想、实践4感想、实践4证明";
+                inTpl.Value = "{学号}-{姓名}-{任务名}";
+                inZ.Value = Core.Sanitize(_activeGroup.name) + "实践作业";
+                inEmail.Value = "1732483335@qq.com";
+            };
             tbRaw.TextChanged += delegate
             {
                 NoticeInfo info = Core.ParseNotice(tbRaw.Text, _activeGroup.name);
-                inT.Value = info.taskName; inD.Value = info.deadline; inTpl.Value = info.template; inZ.Value = info.zipName;
+                if (!string.IsNullOrEmpty(info.taskName)) inT.Value = info.taskName;
+                if (!string.IsNullOrEmpty(info.deadline)) inD.Value = info.deadline;
+                if (!string.IsNullOrEmpty(info.subItemsText)) inSub.Value = info.subItemsText;
+                if (!string.IsNullOrEmpty(info.template)) inTpl.Value = info.template;
+                if (!string.IsNullOrEmpty(info.zipName)) inZ.Value = info.zipName;
+                if (!string.IsNullOrEmpty(info.email)) inEmail.Value = info.email;
             };
-            // Pre-fill from 说明 bar if user already pasted notice text there
+            // Pre-fill from 备注 bar if user already pasted notice text there
             if (!string.IsNullOrWhiteSpace(_inSummary.Value)) tbRaw.Text = _inSummary.Value;
 
-            AppleButton bApply = new AppleButton { Text = "确认套用", Primary = true, Pill = true, Location = new System.Drawing.Point(324, 334), Size = new System.Drawing.Size(136, 38) };
+            AppleButton bApply = new AppleButton { Text = "确认套用", Primary = true, Pill = true, Location = new System.Drawing.Point(364, 434), Size = new System.Drawing.Size(136, 38) };
             bApply.Click += delegate
             {
                 string oldTpl = _template;
                 if (!string.IsNullOrWhiteSpace(inT.Value)) _inTask.Value = inT.Value.Trim();
                 if (!string.IsNullOrWhiteSpace(inD.Value)) _deadline = inD.Value.Trim();
+                _subItems = Core.ParseSubItems(inSub.Value);
+                _activeSubItem = "";
+                _targetEmail = (inEmail.Value ?? "").Trim();
                 if (!string.IsNullOrWhiteSpace(inTpl.Value)) { _template = inTpl.Value.Trim(); _setTpl.Value = _template; SaveGroups(); SaveConfig(); }
                 if (!string.IsNullOrWhiteSpace(inZ.Value)) _customZipName = inZ.Value.Trim();
                 if (string.IsNullOrWhiteSpace(_inSummary.Value) && !string.IsNullOrWhiteSpace(tbRaw.Text))
@@ -3149,7 +3391,8 @@ namespace Pharm02Collector
                     string flat = Regex.Replace(tbRaw.Text.Trim(), @"\s+", " ");
                     _inSummary.Value = flat.Length > 60 ? flat.Substring(0, 60) : flat;
                 }
-                RefreshAll("已套用通知要求");
+                RebuildSubItemBar();
+                RefreshAll(_subItems.Count > 0 ? "已启用多材料核对（" + _subItems.Count + " 项）" : "已套用通知要求");
                 dlg.Close();
                 MaybeOfferBatchRename(oldTpl, _template);
             };
@@ -3159,24 +3402,45 @@ namespace Pharm02Collector
 
         private void ShowMissingDialog()
         {
-            FolderStatus st = Core.ScanFolder(_roster, GetTaskDir(false));
-            List<string> nameList = new List<string>(); List<string> atList = new List<string>();
+            FolderStatus st = Core.ScanFolder(_roster, GetTaskDir(false), _subItems);
+            List<string> nameList = new List<string>(); List<string> atList = new List<string>(); List<string> partLines = new List<string>();
             foreach (Student s in st.Missing) { nameList.Add(s.name); atList.Add("@" + s.name); }
+            foreach (Student s in st.Partial)
+            {
+                nameList.Add(s.name); atList.Add("@" + s.name);
+                List<string> miss = st.MissingSubItemsByStudent.ContainsKey(Core.StudentKey(s)) ? st.MissingSubItemsByStudent[Core.StudentKey(s)] : new List<string>();
+                partLines.Add(s.name + "（缺：" + string.Join("、", miss.ToArray()) + "）");
+            }
             string names = string.Join("、", nameList.ToArray()); string ats = string.Join(" ", atList.ToArray());
             string label = string.IsNullOrWhiteSpace(_inTask.Value) ? "本次资料" : "「" + _inTask.Value.Trim() + "」";
             string ddlPart = string.IsNullOrWhiteSpace(_deadline) ? "麻烦抽空发我一下" : "麻烦在" + _deadline + "发我一下";
-            string reminder = st.Missing.Count > 0 ? string.Format("大家辛苦啦！目前还有以下 {0} 位同学的{1}暂未收到：\r\n{2}\r\n看到后{3}，谢谢配合！", st.Missing.Count, label, names, ddlPart) : "全班已交齐！";
+            string reminder;
+            if (st.Missing.Count == 0 && st.Partial.Count == 0) reminder = "全班已交齐！";
+            else if (_subItems.Count == 0) reminder = string.Format("大家辛苦啦！目前还有以下 {0} 位同学的{1}暂未收到：\r\n{2}\r\n看到后{3}，谢谢配合！", st.Missing.Count, label, names, ddlPart);
+            else
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine(string.Format("大家辛苦啦！{0}需交：{1}", label, string.Join("、", _subItems.ToArray())));
+                if (st.Missing.Count > 0)
+                {
+                    List<string> mNames = new List<string>(); foreach (Student s in st.Missing) mNames.Add(s.name);
+                    sb.AppendLine("完全未交（" + st.Missing.Count + " 人）：" + string.Join("、", mNames.ToArray()));
+                }
+                if (partLines.Count > 0) sb.AppendLine("缺部分材料（" + partLines.Count + " 人）：\r\n" + string.Join("\r\n", partLines.ToArray()));
+                sb.Append("看到后" + ddlPart + "，谢谢配合！");
+                reminder = sb.ToString();
+            }
 
-            Form dlg = new Form { Text = "未交名单（" + st.Missing.Count + " 人）", ClientSize = new System.Drawing.Size(480, 304), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            Form dlg = new Form { Text = "未齐名单（" + (st.Missing.Count + st.Partial.Count) + " 人）", ClientSize = new System.Drawing.Size(480, 326), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
             dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
-            TextBox tb = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = reminder, Location = new System.Drawing.Point(20, 18), Size = new System.Drawing.Size(440, 208) };
-            AppleButton b1 = new AppleButton { Text = "复制催交", Primary = true, Pill = true, Location = new System.Drawing.Point(20, 244), Size = new System.Drawing.Size(124, 38) };
+            TextBox tb = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = reminder, Location = new System.Drawing.Point(20, 18), Size = new System.Drawing.Size(440, 228) };
+            AppleButton b1 = new AppleButton { Text = "复制催交", Primary = true, Pill = true, Location = new System.Drawing.Point(20, 266), Size = new System.Drawing.Size(124, 38) };
             b1.Click += delegate { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText(reminder); _lblFeedback.Text = "已复制催交文案"; dlg.Close(); };
-            AppleButton b2 = new AppleButton { Text = "纯姓名", CornerRadius = 10, Location = new System.Drawing.Point(154, 244), Size = new System.Drawing.Size(96, 38) };
+            AppleButton b2 = new AppleButton { Text = "纯姓名", CornerRadius = 10, Location = new System.Drawing.Point(154, 266), Size = new System.Drawing.Size(96, 38) };
             b2.Click += delegate { if (names != "") { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText(names); _lblFeedback.Text = "已复制纯姓名"; } dlg.Close(); };
-            AppleButton b3 = new AppleButton { Text = "@名单", CornerRadius = 10, Location = new System.Drawing.Point(260, 244), Size = new System.Drawing.Size(96, 38) };
+            AppleButton b3 = new AppleButton { Text = "@名单", CornerRadius = 10, Location = new System.Drawing.Point(260, 266), Size = new System.Drawing.Size(96, 38) };
             b3.Click += delegate { if (ats != "") { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText(ats); _lblFeedback.Text = "已复制 @名单"; } dlg.Close(); };
-            AppleButton b4 = new AppleButton { Text = "导出 CSV", CornerRadius = 10, Location = new System.Drawing.Point(366, 244), Size = new System.Drawing.Size(94, 38) };
+            AppleButton b4 = new AppleButton { Text = "导出 CSV", CornerRadius = 10, Location = new System.Drawing.Point(366, 266), Size = new System.Drawing.Size(94, 38) };
             b4.Click += delegate { ExportCsvAction(); dlg.Close(); };
             dlg.Controls.Add(tb); dlg.Controls.Add(b1); dlg.Controls.Add(b2); dlg.Controls.Add(b3); dlg.Controls.Add(b4);
             dlg.ShowDialog(this);
@@ -3323,7 +3587,32 @@ namespace Pharm02Collector
                     List<Student> aliasParsed = Core.ParseRosterLines("王老师(老王)\n20264830222 黄沛玲 沛沛");
                     if (aliasParsed.Count != 2 || aliasParsed[0].aliases != "老王" || aliasParsed[1].aliases != "沛沛") throw new Exception("ParseRosterLines aliases failed");
 
-                    File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
+                    // Multi-item practice assignment checks (实践2感想 / 实践4感想 / 实践4证明 / 邮箱)
+                    NoticeInfo pracNi = Core.ParseNotice("在 12 月 26 号前收集好本班同学实践作业：实践 2 感想和实践 4 感想和证明材料，发邮箱 1732483335@qq.com", "药学02班");
+                    if (pracNi.email != "1732483335@qq.com" || pracNi.deadline != "12月26号前" || pracNi.subItemsText != "实践2感想、实践4感想、实践4证明")
+                        throw new Exception("practice notice parse failed: " + pracNi.email + "|" + pracNi.deadline + "|" + pracNi.subItemsText);
+                    List<string> pSubs = Core.ParseSubItems(pracNi.subItemsText);
+                    if (Core.MatchSubItem(pSubs, "张少博-实践2感想.docx", false) != "实践2感想"
+                        || Core.MatchSubItem(pSubs, "张少博-实践4感想.docx", false) != "实践4感想"
+                        || Core.MatchSubItem(pSubs, "张少博-实践4证明.png", true) != "实践4证明")
+                        throw new Exception("MatchSubItem failed");
+                    string pDir = Path.Combine(scratch, "实践作业测试");
+                    Directory.CreateDirectory(pDir);
+                    File.WriteAllText(Path.Combine(pDir, "20264830202-张少博-实践2感想.docx"), "x");
+                    File.WriteAllText(Path.Combine(pDir, "20264830222-黄沛玲-实践2感想.docx"), "x");
+                    File.WriteAllText(Path.Combine(pDir, "20264830222-黄沛玲-实践4感想.docx"), "x");
+                    File.WriteAllText(Path.Combine(pDir, "20264830222-黄沛玲-实践4证明.png"), "x");
+                    FolderStatus pSt = Core.ScanFolder(roster, pDir, pSubs);
+                    if (pSt.Submitted.Count != 1 || pSt.Partial.Count != 1 || pSt.Missing.Count != 30)
+                        throw new Exception("multi-item ScanFolder failed: full=" + pSt.Submitted.Count + " part=" + pSt.Partial.Count + " miss=" + pSt.Missing.Count);
+                    if (pSt.MissingSubItemsByStudent["20264830202"].Count != 2) throw new Exception("missing sub-items mismatch");
+                    string pCsv = Path.Combine(scratch, "score.csv");
+                    Core.ExportCsv(roster, pDir, pCsv, pSubs);
+                    string pCsvTxt = File.ReadAllText(pCsv, Encoding.UTF8);
+                    if (!pCsvTxt.Contains("实践2感想") || !pCsvTxt.Contains("实践4感想") || !pCsvTxt.Contains("实践4证明") || !pCsvTxt.Contains("完成数") || !pCsvTxt.Contains("1/3") || !pCsvTxt.Contains("全齐"))
+                        throw new Exception("multi-item ExportCsv failed");
+
+                    File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 multiItem=ok fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
                     return 0;
                 }
                 finally { try { Directory.Delete(scratch, true); } catch { } }
