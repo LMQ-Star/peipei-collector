@@ -590,7 +590,7 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.9.3";
+        public const string APP_VERSION = "3.9.4";
         public const string DEFAULT_AI_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
         public const string DEFAULT_AI_MODEL = "deepseek-v4.1-flash-1214";
         public const string CLASS_NAME = "药学02班";
@@ -1531,7 +1531,8 @@ namespace Pharm02Collector
             Dictionary<string, object> payload = new Dictionary<string, object>();
             payload["model"] = model.Trim();
             payload["messages"] = new object[] { msg };
-            payload["max_tokens"] = 8;
+            payload["max_tokens"] = 64;
+            if (model.Trim().StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)) payload["reasoning_effort"] = "low";
             int code; string err;
             string reply = PostChatCompletion(apiUrl, apiKey, payload, 15000, out code, out err);
             if (!string.IsNullOrEmpty(err)) { message = "连接失败：" + err; return false; }
@@ -1571,6 +1572,7 @@ namespace Pharm02Collector
                 payload["model"] = model.Trim();
                 payload["messages"] = new object[] { sysMsg, userMsg };
                 payload["temperature"] = 0.1;
+                if (model.Trim().StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)) payload["reasoning_effort"] = "low";
                 content = PostChatCompletion(apiUrl, apiKey, payload, 60000, out statusCode, out error);
                 if (string.IsNullOrEmpty(error))
                 {
@@ -1597,6 +1599,7 @@ namespace Pharm02Collector
                 payload["model"] = model.Trim();
                 payload["messages"] = new object[] { sysMsg, userMsg };
                 payload["temperature"] = 0.1;
+                if (model.Trim().StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)) payload["reasoning_effort"] = "low";
                 content = PostChatCompletion(apiUrl, apiKey, payload, 35000, out statusCode, out error);
                 if (!string.IsNullOrEmpty(error)) return null;
                 if (modeNote.Length == 0) modeNote = "文本 AI 理解";
