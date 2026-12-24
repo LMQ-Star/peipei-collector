@@ -1,5 +1,5 @@
 {
-  "version": "4.1.0",
+  "version": "4.2.0",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "多材料作业收取时直接按「学号-姓名」建文件夹合并存放；一次拖入某同学多个文件/压缩包自动合并归入TA文件夹；子项栏实时显示每份材料已交人数，点单项秒看谁交/没交，点同学看逐项勾叉并一键打开文件夹"
+  "notes": "全面按键审计与防误触打磨：修复批量重命名破坏个人子文件夹的BUG；删空后自动清理空文件夹；已收文件支持搜文件夹名、显示学生/文件名与删前确认；催交弹窗支持单项针对性催交且可拉伸；待确认支持直接选择归类子项；打包ZIP改为绿色主按钮并放宽多按钮高DPI宽度"
 }

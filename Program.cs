@@ -327,6 +327,7 @@ namespace Pharm02Collector
     class AppleButton : Control
     {
         public bool Primary { get; set; }
+        public bool Green { get; set; }
         public bool Danger { get; set; }
         public bool Amber { get; set; }
         public bool Pill { get; set; }
@@ -364,6 +365,7 @@ namespace Pharm02Collector
             if (!Enabled) { fill = Color.FromArgb(236, 236, 241); border = Color.FromArgb(220, 220, 226); fg = Color.FromArgb(160, 160, 168); }
             else if (CloseStyle && (_hover || _down)) { fill = _down ? Color.FromArgb(197, 15, 31) : Color.FromArgb(232, 17, 35); border = Color.Transparent; fg = Color.White; }
             else if (Primary) { fill = _down ? Color.FromArgb(0, 98, 196) : (_hover ? Color.FromArgb(0, 119, 237) : Color.FromArgb(0, 113, 227)); border = fill; fg = Color.White; }
+            else if (Green) { fill = _down ? Color.FromArgb(22, 102, 42) : (_hover ? Color.FromArgb(28, 120, 50) : Color.FromArgb(36, 138, 61)); border = fill; fg = Color.White; }
             else if (Amber) { fill = _down ? Color.FromArgb(204, 112, 0) : (_hover ? Color.FromArgb(245, 145, 10) : Color.FromArgb(255, 149, 0)); border = fill; fg = Color.White; }
             else if (Selected) { fill = Color.FromArgb(29, 29, 31); border = fill; fg = Color.White; }
             else if (Danger) { fill = _down ? Color.FromArgb(255, 220, 218) : (_hover ? Color.FromArgb(255, 236, 235) : Color.White); border = Color.FromArgb(255, 196, 192); fg = Color.FromArgb(215, 0, 21); }
@@ -611,7 +613,7 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "4.1.0";
+        public const string APP_VERSION = "4.2.0";
         public const string DEFAULT_AI_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
         public const string DEFAULT_AI_MODEL = "deepseek-v4.1-flash-1214";
         public const string CLASS_NAME = "药学02班";
@@ -2054,27 +2056,44 @@ namespace Pharm02Collector
         public static int BatchRenameTaskFiles(List<Student> roster, string taskDir, string template, string taskName) { return BatchRenameTaskFiles(roster, taskDir, template, taskName, CLASS_NAME); }
         public static int BatchRenameTaskFiles(List<Student> roster, string taskDir, string template, string taskName, string groupName)
         {
-            FolderStatus st = ScanFolder(roster, taskDir);
+            return BatchRenameTaskFiles(roster, taskDir, template, taskName, groupName, null);
+        }
+        public static int BatchRenameTaskFiles(List<Student> roster, string taskDir, string template, string taskName, string groupName, List<string> subItems)
+        {
+            FolderStatus st = ScanFolder(roster, taskDir, subItems);
             List<KeyValuePair<string, string>> moves = new List<KeyValuePair<string, string>>();
+            bool multi = subItems != null && subItems.Count > 0;
             foreach (KeyValuePair<string, List<string>> kv in st.FilesByStudent)
             {
                 Student stu = roster.Find(delegate(Student s) { return StudentKey(s) == kv.Key; });
                 if (stu == null) continue;
                 kv.Value.Sort(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, int> tagCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < kv.Value.Count; i++)
                 {
                     string src = kv.Value[i];
-                    string dest = Path.Combine(taskDir, FormatName(template, stu, taskName, Path.GetExtension(src), i + 1, groupName));
+                    string fDir = Path.GetDirectoryName(src);
+                    string tag = taskName;
+                    if (multi)
+                    {
+                        string hit = MatchSubItem(subItems, Path.GetFileName(src), IsImage(src));
+                        if (hit.Length > 0) tag = hit;
+                    }
+                    string tk = fDir + "|" + tag;
+                    int seq = tagCounts.ContainsKey(tk) ? (tagCounts[tk] + 1) : 1;
+                    tagCounts[tk] = seq;
+                    string dest = Path.Combine(fDir, FormatName(template, stu, tag, Path.GetExtension(src), seq, groupName));
                     if (!string.Equals(src, dest, StringComparison.OrdinalIgnoreCase))
                         moves.Add(new KeyValuePair<string, string>(src, dest));
                 }
             }
             if (moves.Count == 0) return 0;
-            // Two-pass via temp names to avoid collisions when swapping _1/_2 suffixes
+            // Two-pass via temp names inside each file's own folder to preserve per-student subfolders and avoid collisions
             List<KeyValuePair<string, string>> stage = new List<KeyValuePair<string, string>>();
             foreach (KeyValuePair<string, string> mv in moves)
             {
-                string tmp = Path.Combine(taskDir, "__ren_tmp_" + Guid.NewGuid().ToString("N") + Path.GetExtension(mv.Key));
+                string fDir = Path.GetDirectoryName(mv.Key);
+                string tmp = Path.Combine(fDir, "__ren_tmp_" + Guid.NewGuid().ToString("N") + Path.GetExtension(mv.Key));
                 File.Move(mv.Key, tmp);
                 stage.Add(new KeyValuePair<string, string>(tmp, mv.Value));
             }
@@ -2082,12 +2101,29 @@ namespace Pharm02Collector
             foreach (KeyValuePair<string, string> mv in stage)
             {
                 string finalDest = mv.Value;
+                string fDir = Path.GetDirectoryName(finalDest);
                 if (File.Exists(finalDest))
-                    finalDest = NextUniqueStemPath(taskDir, Path.GetFileNameWithoutExtension(finalDest), Path.GetExtension(finalDest));
+                    finalDest = NextUniqueStemPath(fDir, Path.GetFileNameWithoutExtension(finalDest), Path.GetExtension(finalDest));
                 File.Move(mv.Key, finalDest);
                 renamed++;
             }
             return renamed;
+        }
+
+        public static void CleanEmptyStudentDirs(string taskDir)
+        {
+            if (string.IsNullOrEmpty(taskDir) || !Directory.Exists(taskDir)) return;
+            foreach (string subDir in Directory.GetDirectories(taskDir))
+            {
+                string dName = Path.GetFileName(subDir);
+                if (string.Equals(dName, "_待确认", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    if (Directory.GetFiles(subDir).Length == 0 && Directory.GetDirectories(subDir).Length == 0)
+                        Directory.Delete(subDir, false);
+                }
+                catch { }
+            }
         }
 
         public static int UnpackZipIntoTask(string zipPath, string taskDir, List<Student> roster, string template, string taskName, out string lastSaved) { return UnpackZipIntoTask(zipPath, taskDir, roster, template, taskName, CLASS_NAME, null, out lastSaved); }
@@ -2417,6 +2453,7 @@ namespace Pharm02Collector
         private readonly AppleCard _pendingLeft;
         private readonly AppleThumb _pendingThumb;
         private readonly AppleButton _btnPendingOpen, _btnPendingDel, _btnPendingClear;
+        private readonly ComboBox _cmbPendingSub;
         private readonly Label _pendingTitle, _pendingEmpty;
         private readonly Panel _pendingSplit;
         private readonly List<AppleButton> _setPresetBtns = new List<AppleButton>();
@@ -2476,7 +2513,7 @@ namespace Pharm02Collector
             _titleBar.MouseDown += delegate(object s, MouseEventArgs me) { titleMouseDown(me); };
             _lblWinTitle.MouseDown += delegate(object s, MouseEventArgs me) { titleMouseDown(me); };
 
-            _btnWinPin = new AppleButton { Text = "置顶", Pill = true, Subtle = true, Size = new System.Drawing.Size(64, 26), Font = new Font("Microsoft YaHei UI", 8.5f, System.Drawing.FontStyle.Bold) };
+            _btnWinPin = new AppleButton { Text = "置顶", Pill = true, Subtle = true, Size = new System.Drawing.Size(74, 26), Font = new Font("Microsoft YaHei UI", 8.5f, System.Drawing.FontStyle.Bold) };
             _btnWinPin.Click += delegate
             {
                 TopMost = !TopMost;
@@ -2544,7 +2581,7 @@ namespace Pharm02Collector
             _inTask.ValueChanged += delegate { if (_loadingTaskPlan) return; _selectedFiles.Clear(); _selectedStudentId = ""; LoadTaskPlan(); RebuildSubItemBar(); RefreshAll(""); };
             _lblTopHint = new Label { Text = "先点左侧识别老师要求，也可直接拖入文件", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.8f), AutoEllipsis = true, Height = 22 };
             _inSummary = new AppleInput { Height = 34, Visible = false };
-            _btnZip = new AppleButton { Text = "打包 ZIP", Primary = true, Pill = true, Size = new System.Drawing.Size(124, 38), Font = new Font("Microsoft YaHei UI", 10f, System.Drawing.FontStyle.Bold) };
+            _btnZip = new AppleButton { Text = "打包 ZIP", Green = true, Pill = true, Size = new System.Drawing.Size(124, 38), Font = new Font("Microsoft YaHei UI", 10f, System.Drawing.FontStyle.Bold) };
             _btnZip.Click += delegate { ExportZip(); };
             _topBar.Controls.Add(_btnNotice); _topBar.Controls.Add(_lblTaskTag); _topBar.Controls.Add(_inTask); _topBar.Controls.Add(_lblTopHint); _topBar.Controls.Add(_btnZip);
             _topBar.SizeChanged += delegate { LayoutTopBar(); };
@@ -2559,7 +2596,7 @@ namespace Pharm02Collector
             _lblCount = new Label { Text = "已收 0 / " + _roster.Count, Font = new Font("Microsoft YaHei UI", 18.5f, System.Drawing.FontStyle.Bold), ForeColor = _text, BackColor = Color.White, Height = 38 };
             _progress = new AppleProgress { Height = 8 };
             _lblFeedback = new Label { Text = "拖入文件 / ZIP，或复制图片自动存名", ForeColor = _muted, BackColor = Color.White, Height = 30, AutoEllipsis = true };
-            _btnPendingQuick = new AppleButton { Text = "处理待确认", Amber = true, CornerRadius = 8, Size = new System.Drawing.Size(98, 30), Visible = false };
+            _btnPendingQuick = new AppleButton { Text = "处理待确认", Amber = true, CornerRadius = 8, Size = new System.Drawing.Size(112, 30), Visible = false };
             _btnPendingQuick.Click += delegate { SwitchView("pending"); };
             _btnUndo = new AppleButton { Text = "撤回", CornerRadius = 8, Size = new System.Drawing.Size(60, 30), Visible = false };
             _btnUndo.Click += delegate { UndoLastSaved(); };
@@ -2601,13 +2638,13 @@ namespace Pharm02Collector
 
             _selBanner = new AppleCard { Dock = DockStyle.Top, Height = 52, CornerRadius = 12, FillColor = Color.FromArgb(232, 242, 255), BorderColor = Color.FromArgb(186, 216, 255), Visible = false };
             _lblSel = new Label { ForeColor = Color.FromArgb(0, 73, 153), BackColor = Color.FromArgb(232, 242, 255), Font = new Font("Microsoft YaHei UI", 9.5f, System.Drawing.FontStyle.Bold), Height = 22, AutoEllipsis = true };
-            _btnSelAlias = new AppleButton { Text = "备注昵称", CornerRadius = 8, Size = new System.Drawing.Size(80, 30) };
+            _btnSelAlias = new AppleButton { Text = "备注昵称", CornerRadius = 8, Size = new System.Drawing.Size(88, 30) };
             _btnSelAlias.Click += delegate { ShowAliasDialog(); };
-            _btnSelPick = new AppleButton { Text = "选文件给他", Primary = true, CornerRadius = 8, Size = new System.Drawing.Size(96, 30) };
+            _btnSelPick = new AppleButton { Text = "选文件给他", Primary = true, CornerRadius = 8, Size = new System.Drawing.Size(104, 30) };
             _btnSelPick.Click += delegate { PickFileForSelectedStudent(); };
             _btnSelOpen = new AppleButton { Text = "打开文件", CornerRadius = 8, Size = new System.Drawing.Size(96, 30), Visible = false };
             _btnSelOpen.Click += delegate { OpenSelectedStudentFile(); };
-            _btnSelDel = new AppleButton { Text = "删除他的", Danger = true, CornerRadius = 8, Size = new System.Drawing.Size(84, 30), Visible = false };
+            _btnSelDel = new AppleButton { Text = "删除他的", Danger = true, CornerRadius = 8, Size = new System.Drawing.Size(92, 30), Visible = false };
             _btnSelDel.Click += delegate { DeleteSelectedStudentFiles(); };
             _btnSelCancel = new AppleButton { Text = "取消", CornerRadius = 8, Size = new System.Drawing.Size(58, 30) };
             _btnSelCancel.Click += delegate { _selectedStudentId = ""; RefreshAll(""); };
@@ -2664,7 +2701,7 @@ namespace Pharm02Collector
             _btnPendingOpen.Click += delegate { ShowZoomPreview(_pendingFilePath); };
             _btnPendingDel = new AppleButton { Text = "删除", Danger = true, CornerRadius = 10, Size = new System.Drawing.Size(96, 36) };
             _btnPendingDel.Click += delegate { DeletePending(); };
-            _btnPendingClear = new AppleButton { Text = "清空全部", Danger = true, CornerRadius = 10, Size = new System.Drawing.Size(122, 36) };
+            _btnPendingClear = new AppleButton { Text = "清空待确认", Subtle = true, CornerRadius = 10, Size = new System.Drawing.Size(122, 36) };
             _btnPendingClear.Click += delegate { ClearAllPending(); };
             _pendingLeft.Controls.Add(_pendingThumb); _pendingLeft.Controls.Add(_pendingTitle);
             _pendingLeft.Controls.Add(_btnPendingOpen); _pendingLeft.Controls.Add(_btnPendingDel); _pendingLeft.Controls.Add(_btnPendingClear);
@@ -2674,7 +2711,11 @@ namespace Pharm02Collector
             Panel pendingHeader = new Panel { Dock = DockStyle.Top, Height = 36, BackColor = _bg };
             AppleButton btnAddMember = new AppleButton { Text = "+ 新建成员归档", Primary = true, CornerRadius = 8, Dock = DockStyle.Right, Width = 148, Font = new Font("Microsoft YaHei UI", 9f) };
             btnAddMember.Click += delegate { ShowAddMemberAndAssignDialog(); };
+            Panel pendingSubWrap = new Panel { Dock = DockStyle.Right, Width = 128, BackColor = _bg, Padding = new Padding(0, 5, 8, 0) };
+            _cmbPendingSub = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top, Font = new Font("Microsoft YaHei UI", 8.8f), Visible = false };
+            pendingSubWrap.Controls.Add(_cmbPendingSub);
             pendingHeader.Controls.Add(new Label { Text = "点击对应成员归档", Font = new Font("Microsoft YaHei UI", 10.5f, System.Drawing.FontStyle.Bold), ForeColor = _text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft });
+            pendingHeader.Controls.Add(pendingSubWrap);
             pendingHeader.Controls.Add(btnAddMember);
             pendingRight.Controls.Add(pendingHeader);
             _pendingStudentsFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = _bg };
@@ -3350,7 +3391,7 @@ namespace Pharm02Collector
             if (matched == 0) return;
             if (System.Windows.Forms.MessageBox.Show(this, "当前任务已有 " + matched + " 个已归属文件，是否按新模板一键重命名？", "批量重命名", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
-                int n = Core.BatchRenameTaskFiles(_roster, dir, newTpl, _inTask.Value, _activeGroup.name);
+                int n = Core.BatchRenameTaskFiles(_roster, dir, newTpl, _inTask.Value, _activeGroup.name, _subItems);
                 _selectedFiles.Clear();
                 RefreshAll("已按新模板重命名 " + n + " 个文件");
             }
@@ -3834,10 +3875,15 @@ namespace Pharm02Collector
         {
             DisposeImages(_disposableGalleryImgs);
             string kw = (_inFileSearch.Value ?? "").Trim();
+            string tDir = GetTaskDir(false).TrimEnd('\\', '/');
             _visibleGalleryFiles = new List<string>();
             foreach (string f in st.Files)
             {
-                if (kw.Length > 0 && Path.GetFileName(f).IndexOf(kw, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                string fParent = (Path.GetDirectoryName(f) ?? "").TrimEnd('\\', '/');
+                string fParentName = string.Equals(fParent, tDir, StringComparison.OrdinalIgnoreCase) ? "" : Path.GetFileName(fParent);
+                if (kw.Length > 0
+                    && Path.GetFileName(f).IndexOf(kw, StringComparison.OrdinalIgnoreCase) < 0
+                    && fParentName.IndexOf(kw, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 _visibleGalleryFiles.Add(f);
             }
             UpdateGallerySelectionButtons();
@@ -3865,11 +3911,18 @@ namespace Pharm02Collector
                 if (Core.IsImage(filePath)) { Bitmap bmp = Core.LoadBitmapUnlocked(filePath); if (bmp != null) { th.Image = bmp; th.BadgeText = ""; _disposableGalleryImgs.Add(bmp); } }
                 else th.BadgeText = Path.GetExtension(filePath).TrimStart('.').ToUpperInvariant();
                 th.Click += delegate { ShowZoomPreview(filePath); };
-                Label lbl = new Label { Text = Path.GetFileName(filePath), BackColor = tile.FillColor, ForeColor = _text, Font = new Font("Microsoft YaHei UI", 8.5f), Location = new System.Drawing.Point(12, thumbH + 34), Size = new System.Drawing.Size(thumbW, 22), AutoEllipsis = true };
+                string fParent2 = (Path.GetDirectoryName(filePath) ?? "").TrimEnd('\\', '/');
+                string displayName = string.Equals(fParent2, tDir, StringComparison.OrdinalIgnoreCase) ? Path.GetFileName(filePath) : (Path.GetFileName(fParent2) + " / " + Path.GetFileName(filePath));
+                Label lbl = new Label { Text = displayName, BackColor = tile.FillColor, ForeColor = _text, Font = new Font("Microsoft YaHei UI", 8.5f), Location = new System.Drawing.Point(12, thumbH + 34), Size = new System.Drawing.Size(thumbW, 22), AutoEllipsis = true };
                 AppleButton open = new AppleButton { Text = "打开", Primary = true, CornerRadius = 7, Location = new System.Drawing.Point(12, thumbH + 58), Size = new System.Drawing.Size(54, 24), Font = new Font("Microsoft YaHei UI", 8f) };
                 open.Click += delegate { ShowZoomPreview(filePath); };
                 AppleButton del = new AppleButton { Text = "删除", Danger = true, CornerRadius = 7, Location = new System.Drawing.Point(cardW - 66, thumbH + 58), Size = new System.Drawing.Size(54, 24), Font = new Font("Microsoft YaHei UI", 8f) };
-                del.Click += delegate { try { File.Delete(filePath); _selectedFiles.Remove(filePath); RefreshAll("已删除：" + Path.GetFileName(filePath)); } catch (Exception ex) { RefreshAll("删除失败：" + ex.Message); } };
+                del.Click += delegate
+                {
+                    if (System.Windows.Forms.MessageBox.Show(this, "确定删除「" + Path.GetFileName(filePath) + "」吗？", "删除文件", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    try { File.Delete(filePath); _selectedFiles.Remove(filePath); Core.CleanEmptyStudentDirs(GetTaskDir(false)); RefreshAll("已删除：" + Path.GetFileName(filePath)); }
+                    catch (Exception ex) { RefreshAll("删除失败：" + ex.Message); }
+                };
 
                 bool syncing = false;
                 Action<bool> applyTileStyle = delegate(bool selected)
@@ -3922,6 +3975,7 @@ namespace Pharm02Collector
             int ok = 0;
             foreach (string p in st.Files) { try { File.Delete(p); ok++; } catch { } }
             foreach (string p in st.PendingFiles) { try { File.Delete(p); ok++; } catch { } }
+            Core.CleanEmptyStudentDirs(GetTaskDir(false));
             _selectedFiles.Clear(); _lastSavedPath = ""; _latestImagePath = ""; _selectedStudentId = "";
             SetThumbImage(_heroThumb, "", false); RefreshAll("已清空 " + ok + " 个文件");
         }
@@ -3934,6 +3988,7 @@ namespace Pharm02Collector
             List<string> list = st.FilesByStudent[_selectedStudentId];
             if (System.Windows.Forms.MessageBox.Show(this, "确定删除 " + (stu != null ? stu.name : "") + " 的 " + list.Count + " 个文件吗？", "删除文件", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             foreach (string p in list) { try { File.Delete(p); } catch { } }
+            Core.CleanEmptyStudentDirs(GetTaskDir(false));
             _selectedStudentId = ""; RefreshAll("已删除该同学文件");
         }
 
@@ -3957,6 +4012,16 @@ namespace Pharm02Collector
 
         private void RebuildPendingView(FolderStatus st)
         {
+            _cmbPendingSub.Visible = _subItems.Count > 0;
+            if (_subItems.Count > 0)
+            {
+                string prev = _cmbPendingSub.SelectedItem != null ? _cmbPendingSub.SelectedItem.ToString() : "";
+                _cmbPendingSub.Items.Clear();
+                _cmbPendingSub.Items.Add("自动识别");
+                foreach (string item in _subItems) _cmbPendingSub.Items.Add(item);
+                int idx = _cmbPendingSub.Items.IndexOf(!string.IsNullOrEmpty(_activeSubItem) ? _activeSubItem : prev);
+                _cmbPendingSub.SelectedIndex = idx >= 0 ? idx : 0;
+            }
             if (st.PendingFiles.Count == 0) { _pendingFilePath = ""; _pendingSplit.Visible = false; _pendingEmpty.Visible = true; return; }
             _pendingEmpty.Visible = false; _pendingSplit.Visible = true;
             _pendingFilePath = st.PendingFiles[0]; SetThumbImage(_pendingThumb, _pendingFilePath, false);
@@ -4147,7 +4212,9 @@ namespace Pharm02Collector
         {
             if (string.IsNullOrEmpty(_pendingFilePath) || !File.Exists(_pendingFilePath)) return;
             string pName = Path.GetFileName(_pendingFilePath);
-            string tag = ResolveTaskTagForFile(pName, Core.IsImage(pName));
+            string tag = (_cmbPendingSub.Visible && _cmbPendingSub.SelectedIndex > 0)
+                ? _cmbPendingSub.SelectedItem.ToString()
+                : ResolveTaskTagForFile(pName, Core.IsImage(pName));
             string targetDir = Core.StudentSaveDir(GetTaskDir(true), stu, _groupByStudentFolder);
             Directory.CreateDirectory(targetDir);
             string dest = Core.NextAvailablePath(targetDir, _template, stu, tag, Path.GetExtension(_pendingFilePath), _activeGroup.name);
@@ -4253,20 +4320,21 @@ namespace Pharm02Collector
             for (int i = 0; i < fileLines.Count; i++) listSb.AppendLine((i + 1) + ". " + fileLines[i]);
             string body = string.Format("老师您好！\r\n这是{0}「{1}」的汇总材料，共包含以下 {2} 项文件：\r\n{3}\r\n当前全齐：{4} / {5} 人。\r\n辛苦老师查收！", _activeGroup.name, tLabel, fileLines.Count, listSb.ToString().TrimEnd(), st.Submitted.Count, _roster.Count);
 
-            Form dlg = new Form { Text = "发邮箱助手", ClientSize = new System.Drawing.Size(500, 326), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            Form dlg = new Form { Text = "发邮箱助手", ClientSize = new System.Drawing.Size(500, 326), MinimumSize = new System.Drawing.Size(500, 326), FormBorderStyle = FormBorderStyle.Sizable, MaximizeBox = true, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font, KeyPreview = true };
+            dlg.KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) dlg.Close(); };
             dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
             dlg.Controls.Add(new Label { Text = "收件邮箱：" + _targetEmail, Font = new Font("Microsoft YaHei UI", 10f, System.Drawing.FontStyle.Bold), ForeColor = _text, Location = new System.Drawing.Point(20, 18), AutoSize = true });
             dlg.Controls.Add(new Label { Text = "邮件主题：" + subject, ForeColor = _muted, Location = new System.Drawing.Point(20, 48), AutoSize = true });
-            TextBox tb = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = body, Location = new System.Drawing.Point(20, 74), Size = new System.Drawing.Size(460, 186) };
+            TextBox tb = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = body, Location = new System.Drawing.Point(20, 74), Size = new System.Drawing.Size(460, 186), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
             dlg.Controls.Add(tb);
 
-            AppleButton bMail = new AppleButton { Text = "复制邮箱", Primary = true, Pill = true, Location = new System.Drawing.Point(20, 272), Size = new System.Drawing.Size(118, 36) };
+            AppleButton bMail = new AppleButton { Text = "复制邮箱", Primary = true, Pill = true, Location = new System.Drawing.Point(20, 272), Size = new System.Drawing.Size(118, 36), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             bMail.Click += delegate { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText(_targetEmail); _lblFeedback.Text = "已复制邮箱：" + _targetEmail; };
-            AppleButton bBody = new AppleButton { Text = "复制主题与正文", CornerRadius = 10, Location = new System.Drawing.Point(148, 272), Size = new System.Drawing.Size(138, 36) };
+            AppleButton bBody = new AppleButton { Text = "复制主题与正文", CornerRadius = 10, Location = new System.Drawing.Point(148, 272), Size = new System.Drawing.Size(138, 36), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             bBody.Click += delegate { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText("主题：" + subject + "\r\n\r\n" + body); _lblFeedback.Text = "已复制邮件主题与正文"; };
-            AppleButton bLoc = new AppleButton { Text = "定位压缩包", CornerRadius = 10, Location = new System.Drawing.Point(296, 272), Size = new System.Drawing.Size(108, 36) };
+            AppleButton bLoc = new AppleButton { Text = "定位压缩包", CornerRadius = 10, Location = new System.Drawing.Point(296, 272), Size = new System.Drawing.Size(108, 36), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             bLoc.Click += delegate { Process.Start("explorer.exe", "/select,\"" + zipPath + "\""); };
-            AppleButton bClose = new AppleButton { Text = "完成", CornerRadius = 10, Location = new System.Drawing.Point(414, 272), Size = new System.Drawing.Size(66, 36) };
+            AppleButton bClose = new AppleButton { Text = "完成", CornerRadius = 10, Location = new System.Drawing.Point(414, 272), Size = new System.Drawing.Size(66, 36), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             bClose.Click += delegate { dlg.Close(); };
             dlg.Controls.Add(bMail); dlg.Controls.Add(bBody); dlg.Controls.Add(bLoc); dlg.Controls.Add(bClose);
             dlg.ShowDialog(this);
@@ -4354,7 +4422,8 @@ namespace Pharm02Collector
 
         private void ShowChecklistDialog()
         {
-            Form dlg = new Form { Text = "本次老师要求与班委待办", ClientSize = new System.Drawing.Size(520, 420), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            Form dlg = new Form { Text = "本次老师要求与班委待办", ClientSize = new System.Drawing.Size(520, 420), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font, KeyPreview = true };
+            dlg.KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) dlg.Close(); };
             dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
             int y = 16;
             if (!string.IsNullOrWhiteSpace(_specialNotes))
@@ -4450,19 +4519,40 @@ namespace Pharm02Collector
         private void ShowMissingDialog()
         {
             FolderStatus st = Core.ScanFolder(_roster, GetTaskDir(false), _subItems);
+            bool itemView = _subItems.Count > 0 && !string.IsNullOrEmpty(_activeSubItem);
             List<string> nameList = new List<string>(); List<string> atList = new List<string>(); List<string> partLines = new List<string>();
-            foreach (Student s in st.Missing) { nameList.Add(s.name); atList.Add("@" + s.name); }
-            foreach (Student s in st.Partial)
+            int missCnt = 0;
+            if (itemView)
             {
-                nameList.Add(s.name); atList.Add("@" + s.name);
-                List<string> miss = st.MissingSubItemsByStudent.ContainsKey(Core.StudentKey(s)) ? st.MissingSubItemsByStudent[Core.StudentKey(s)] : new List<string>();
-                partLines.Add(s.name + "（缺：" + string.Join("、", miss.ToArray()) + "）");
+                foreach (Student s in _roster)
+                {
+                    string k = Core.StudentKey(s);
+                    bool done = st.FilesByStudent.ContainsKey(k) && (!st.MissingSubItemsByStudent.ContainsKey(k) || !st.MissingSubItemsByStudent[k].Contains(_activeSubItem));
+                    if (!done) { nameList.Add(s.name); atList.Add("@" + s.name); missCnt++; }
+                }
+            }
+            else
+            {
+                foreach (Student s in st.Missing) { nameList.Add(s.name); atList.Add("@" + s.name); }
+                foreach (Student s in st.Partial)
+                {
+                    nameList.Add(s.name); atList.Add("@" + s.name);
+                    List<string> miss = st.MissingSubItemsByStudent.ContainsKey(Core.StudentKey(s)) ? st.MissingSubItemsByStudent[Core.StudentKey(s)] : new List<string>();
+                    partLines.Add(s.name + "（缺：" + string.Join("、", miss.ToArray()) + "）");
+                }
+                missCnt = st.Missing.Count + st.Partial.Count;
             }
             string names = string.Join("、", nameList.ToArray()); string ats = string.Join(" ", atList.ToArray());
             string label = string.IsNullOrWhiteSpace(_inTask.Value) ? "本次资料" : "「" + _inTask.Value.Trim() + "」";
             string ddlPart = string.IsNullOrWhiteSpace(_deadline) ? "麻烦抽空发我一下" : "麻烦在" + _deadline + "发我一下";
             string reminder;
-            if (st.Missing.Count == 0 && st.Partial.Count == 0) reminder = "全班已交齐！";
+            if (itemView)
+            {
+                reminder = missCnt == 0
+                    ? ("「" + _activeSubItem + "」全班已交齐！")
+                    : string.Format("大家辛苦啦！目前还有以下 {0} 位同学的「{1}」暂未收到：\r\n{2}\r\n看到后{3}，谢谢配合！", missCnt, _activeSubItem, names, ddlPart);
+            }
+            else if (st.Missing.Count == 0 && st.Partial.Count == 0) reminder = "全班已交齐！";
             else if (_subItems.Count == 0) reminder = string.Format("大家辛苦啦！目前还有以下 {0} 位同学的{1}暂未收到：\r\n{2}\r\n看到后{3}，谢谢配合！", st.Missing.Count, label, names, ddlPart);
             else
             {
@@ -4478,16 +4568,18 @@ namespace Pharm02Collector
                 reminder = sb.ToString();
             }
 
-            Form dlg = new Form { Text = "未齐名单（" + (st.Missing.Count + st.Partial.Count) + " 人）", ClientSize = new System.Drawing.Size(480, 326), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            string dlgTitle = itemView ? ("「" + _activeSubItem + "」未交名单（" + missCnt + " 人）") : ("未齐名单（" + missCnt + " 人）");
+            Form dlg = new Form { Text = dlgTitle, ClientSize = new System.Drawing.Size(496, 336), MinimumSize = new System.Drawing.Size(496, 336), FormBorderStyle = FormBorderStyle.Sizable, MaximizeBox = true, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font, KeyPreview = true };
+            dlg.KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) dlg.Close(); };
             dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
-            TextBox tb = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = reminder, Location = new System.Drawing.Point(20, 18), Size = new System.Drawing.Size(440, 228) };
-            AppleButton b1 = new AppleButton { Text = "复制催交", Primary = true, Pill = true, Location = new System.Drawing.Point(20, 266), Size = new System.Drawing.Size(124, 38) };
+            TextBox tb = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = reminder, Location = new System.Drawing.Point(20, 18), Size = new System.Drawing.Size(456, 236), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            AppleButton b1 = new AppleButton { Text = "复制催交", Primary = true, Pill = true, Location = new System.Drawing.Point(20, 274), Size = new System.Drawing.Size(120, 38), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             b1.Click += delegate { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText(reminder); _lblFeedback.Text = "已复制催交文案"; dlg.Close(); };
-            AppleButton b2 = new AppleButton { Text = "纯姓名", CornerRadius = 10, Location = new System.Drawing.Point(154, 266), Size = new System.Drawing.Size(96, 38) };
+            AppleButton b2 = new AppleButton { Text = "纯姓名", CornerRadius = 10, Location = new System.Drawing.Point(150, 274), Size = new System.Drawing.Size(96, 38), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             b2.Click += delegate { if (names != "") { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText(names); _lblFeedback.Text = "已复制纯姓名"; } dlg.Close(); };
-            AppleButton b3 = new AppleButton { Text = "@名单", CornerRadius = 10, Location = new System.Drawing.Point(260, 266), Size = new System.Drawing.Size(96, 38) };
+            AppleButton b3 = new AppleButton { Text = "@名单", CornerRadius = 10, Location = new System.Drawing.Point(256, 274), Size = new System.Drawing.Size(96, 38), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             b3.Click += delegate { if (ats != "") { _ignoreClipUntil = Environment.TickCount + 800; System.Windows.Forms.Clipboard.SetText(ats); _lblFeedback.Text = "已复制 @名单"; } dlg.Close(); };
-            AppleButton b4 = new AppleButton { Text = "导出 CSV", CornerRadius = 10, Location = new System.Drawing.Point(366, 266), Size = new System.Drawing.Size(94, 38) };
+            AppleButton b4 = new AppleButton { Text = "导出核对表", CornerRadius = 10, Location = new System.Drawing.Point(362, 274), Size = new System.Drawing.Size(114, 38), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             b4.Click += delegate { ExportCsvAction(); dlg.Close(); };
             dlg.Controls.Add(tb); dlg.Controls.Add(b1); dlg.Controls.Add(b2); dlg.Controls.Add(b3); dlg.Controls.Add(b4);
             dlg.ShowDialog(this);
@@ -4718,6 +4810,8 @@ namespace Pharm02Collector
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == Keys.Escape) { Close(); return true; }
+            if (keyData == Keys.Enter && _inRefine != null && _inRefine.ContainsFocus) { RunRefineAi(); return true; }
             if (keyData == (Keys.Control | Keys.V))
             {
                 if (TryPasteImageFromClipboard()) return true;
@@ -5406,6 +5500,17 @@ namespace Pharm02Collector
                         }
                         if (!hasNested || hasPlan || hasDouble) throw new Exception("BuildZip groupByStudentFolder failed: nested=" + hasNested + " plan=" + hasPlan + " double=" + hasDouble);
                     }
+
+                    // BatchRenameTaskFiles preserves per-student subfolder & sub-item tag + CleanEmptyStudentDirs ignores _待确认
+                    int renSub = Core.BatchRenameTaskFiles(roster, subZipTask, "{学号}-{姓名}-{任务名}", "实践作业", Core.CLASS_NAME, pSubs);
+                    if (renSub < 1 || !File.Exists(Path.Combine(hplDir, "20264830222-黄沛玲-实践2感想.docx")))
+                        throw new Exception("BatchRenameTaskFiles subfolder/subItem failed: " + renSub);
+                    string emptyStuDir = Path.Combine(subZipTask, "20264830202-张少博");
+                    string pendKeepDir = Path.Combine(subZipTask, "_待确认");
+                    Directory.CreateDirectory(emptyStuDir); Directory.CreateDirectory(pendKeepDir);
+                    Core.CleanEmptyStudentDirs(subZipTask);
+                    if (Directory.Exists(emptyStuDir) || !Directory.Exists(pendKeepDir))
+                        throw new Exception("CleanEmptyStudentDirs failed");
 
                     File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 dynamicRules=ok aiApi=ok ocrParse=ok genericNotice=ok multiItem=ok fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
                     return 0;
