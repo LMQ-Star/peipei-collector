@@ -587,7 +587,7 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.7.0";
+        public const string APP_VERSION = "3.8.0";
         public const string CLASS_NAME = "药学02班";
         private static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" };
         private static readonly HashSet<string> DocExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".doc", ".wps", ".rtf" };
@@ -1128,15 +1128,20 @@ namespace Pharm02Collector
         {
             if (string.IsNullOrEmpty(raw)) return "";
             string s = raw.Replace("\r\n", "\n").Replace("\r", "\n");
-            s = Regex.Replace(s, @"(?m)^([ \t]*\d+)[ \t]*．", "$1.");
+            s = Regex.Replace(s, @"(?i)\b([Pp]{2})[ \t]+([Tt])\b", "PPT");
+            s = Regex.Replace(s, @"(?<=\d)[ \t]*[·•][ \t]*(?=\d)", "-");
             s = Regex.Replace(s, @"(?<=[\u4e00-\u9fa5，。：；、（）《》「」．])[ \t\u00a0\u3000]+(?=[\u4e00-\u9fa5，。：；、（）《》「」．])", "");
             s = Regex.Replace(s, @"(?<=[\u4e00-\u9fa5])[ \t\u00a0\u3000]+(?=\d)", "");
             s = Regex.Replace(s, @"(?<=\d)[ \t\u00a0\u3000]+(?=[\u4e00-\u9fa5])", "");
-            s = Regex.Replace(s, @"(?i)\b([x])[ \t]+([x])[ \t]+([x])[ \t]*(?=班)", "$1$2$3");
-            s = Regex.Replace(s, @"(?i)\b([x])[ \t]+([x])[ \t]*(?=班)", "$1$2");
-            s = Regex.Replace(s, @"(?i)[ \t\u00a0\u3000]*[．\.][ \t\u00a0\u3000]*(zip|rar|7z|xlsx?|docx?|wps|pdf|pptx?|png|jpe?g)\b", ".$1");
-            s = Regex.Replace(s, @"([A-Za-z0-9._%+-]+@(?:qq|163|126|gmail|outlook|foxmail|sina|sohu))\s*[""“”'‘’\.。,，]?\s*(?:c?o?m|m)\b", "$1.com", RegexOptions.IgnoreCase);
-            s = Regex.Replace(s, @"([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+)\s*\.\s*([A-Za-z]{2,4})\b", "$1.$2");
+            s = Regex.Replace(s, @"(?i)(?:^|(?<=[\s#]))[x×](?:[ \t]*[x×]){0,2}[ \t]*(?=班)", "XXX");
+            s = Regex.Replace(s, @"([A-Za-z0-9._%+-]+@(?:qq|163|126|gmail|outlook|foxmail|sina|sohu))[ \t""“”'‘’\.。．,，]+(?:c[ \t]*o[ \t]*m|m)(?![A-Za-z0-9])", "$1.com", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, @"([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+)[ \t]*[\.．][ \t]*([A-Za-z]{2,4})(?![A-Za-z0-9])", "$1.$2");
+            s = Regex.Replace(s, @"(?i)[ \t\u00a0\u3000]*[．\.,，][ \t\u00a0\u3000]*(zip|rar|7z|xlsx?|docx?|wps|pdf|pptx?|png|jpe?g)(?![A-Za-z0-9])", ".$1");
+            s = Regex.Replace(s, @"(?i)[ \t\u00a0\u3000]*[．\.,，][ \t\u00a0\u3000]*d[ \t]*[o。0][ \t]*c[ \t]*[x×](?![A-Za-z0-9])", ".docx");
+            s = Regex.Replace(s, @"(?i)(?:[ \t\u00a0\u3000]*[．\.,，][ \t\u00a0\u3000]*|(?<=[\u4e00-\u9fa50-9]))[x×又][ \t]*l?[ \t]*s[ \t]*[x×](?![A-Za-z0-9])", ".xlsx");
+            s = Regex.Replace(s, @"(?m)^[ \t]*[lI][\.、][ \t]*", "1. ");
+            s = Regex.Replace(s, @"(?m)^([ \t]*\d+)[ \t]*[．,，][ \t]*", "$1. ");
+            s = Regex.Replace(s, @"(?m)^([ \t]*[1-9])(?=[\u4e00-\u9fa5])(?![^\n]*\.(?:zip|rar|7z|xlsx?|docx?|wps|pdf|pptx?|png|jpe?g)\b)", "$1. ");
             List<string> lines = new List<string>();
             foreach (string ln in s.Split('\n'))
             {
@@ -1144,6 +1149,58 @@ namespace Pharm02Collector
                 if (t.Length > 0) lines.Add(t);
             }
             return string.Join("\n", lines.ToArray());
+        }
+
+        public static string FilterNoticeNoise(string cleaned)
+        {
+            if (string.IsNullOrEmpty(cleaned)) return "";
+            Regex timeRx = new Regex(@"^\d{1,2}\s*[:：]\s*\d{2}$");
+            Regex netRx = new Regex(@"(?:5G|4G|Wi-?Fi|中国移动|中国联通|中国电信)", RegexOptions.IgnoreCase);
+            Regex headerRx = new Regex(@"^(?:名称|大小|修改日期|类型)$");
+            Regex junkRx = new Regex(@"^(?:[0-9\s\W口回囚□■▪▫瓮团田·•@©#]+|[0-9A-Za-z口回囚□■▪▫\s\W]{1,4})$");
+            Regex endMarkerRx = new Regex(@"^[丷立文]?档?结[束柬]了$");
+            Regex toolbarRx = new Regex(@"^(?:编辑|阅读模式|查找替换|工具|分享|收藏|转发|返回|取消|完成|发送|语音|相册)$");
+            List<string> kept = new List<string>();
+            foreach (string rawLn in cleaned.Replace("\r\n", "\n").Split('\n'))
+            {
+                string ln = rawLn.Trim();
+                if (ln.Length == 0) continue;
+                if (endMarkerRx.IsMatch(ln)) break;
+                if (timeRx.IsMatch(ln)) continue;
+                if (ln.Length <= 14 && netRx.IsMatch(ln)) continue;
+                if (headerRx.IsMatch(ln)) continue;
+                if (toolbarRx.IsMatch(ln)) continue;
+                if (junkRx.IsMatch(ln)) continue;
+                kept.Add(ln);
+            }
+            return string.Join("\n", kept.ToArray());
+        }
+
+        private static string SaveUpscaledOcrPng(string imagePath)
+        {
+            using (System.Drawing.Image src = System.Drawing.Image.FromFile(imagePath))
+            {
+                double scale = 2.0;
+                int w = (int)Math.Round(src.Width * scale);
+                int h = (int)Math.Round(src.Height * scale);
+                if (w > 3200 || h > 6400)
+                {
+                    double cap = Math.Min(3200.0 / src.Width, 6400.0 / src.Height);
+                    if (cap < 1.0) cap = 1.0;
+                    w = Math.Max(1, (int)Math.Round(src.Width * cap));
+                    h = Math.Max(1, (int)Math.Round(src.Height * cap));
+                }
+                using (Bitmap bmp = new Bitmap(w, h))
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.Clear(Color.White);
+                    g.DrawImage(src, 0, 0, w, h);
+                    string tmp = Path.Combine(Path.GetTempPath(), "pharm02_ocr2x_" + Guid.NewGuid().ToString("N") + ".png");
+                    bmp.Save(tmp, ImageFormat.Png);
+                    return tmp;
+                }
+            }
         }
 
         public static string OcrImageFile(string imagePath, out string error)
@@ -1154,6 +1211,14 @@ namespace Pharm02Collector
                 error = "图片文件不存在";
                 return "";
             }
+            string workPath = Path.GetFullPath(imagePath);
+            string tempUpscaled = null;
+            try
+            {
+                tempUpscaled = SaveUpscaledOcrPng(workPath);
+                workPath = tempUpscaled;
+            }
+            catch { }
             string ps =
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" +
                 "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n" +
@@ -1182,7 +1247,7 @@ namespace Pharm02Collector
                 psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.StandardErrorEncoding = Encoding.UTF8;
-                psi.EnvironmentVariables["OCR_IMG_PATH"] = Path.GetFullPath(imagePath);
+                psi.EnvironmentVariables["OCR_IMG_PATH"] = workPath;
                 using (Process p = Process.Start(psi))
                 {
                     if (p == null) { error = "无法启动系统识别组件"; return ""; }
@@ -1212,13 +1277,18 @@ namespace Pharm02Collector
                         error = "未能识别出文字（请确认图片清晰且系统已启用中文语言包）";
                         return "";
                     }
-                    return cleaned;
+                    string filtered = FilterNoticeNoise(cleaned);
+                    return filtered.Length > 0 ? filtered : cleaned;
                 }
             }
             catch (Exception ex)
             {
                 error = "识别失败：" + ex.Message;
                 return "";
+            }
+            finally
+            {
+                if (tempUpscaled != null) { try { File.Delete(tempUpscaled); } catch { } }
             }
         }
 
@@ -1366,8 +1436,8 @@ namespace Pharm02Collector
                     string fn = fm.Groups[1].Value.Trim();
                     fn = Regex.Replace(fn, @"^\s*(?:\d+[\.、）\)]\s*|[•·\-\*\[\]\(\)口回囚□■▪▫@©#]+\s*)", "").Trim();
                     fn = Regex.Replace(fn, @"^0(?=[\u4e00-\u9fa5])", "").Trim();
-                    fn = Regex.Replace(fn, @"^[A-Za-z0-9口回囚□■▪▫\W]{1,2}\s+(?=[\u4e00-\u9fa5]|[Xx]{2,}班)", "").Trim();
-                    fn = Regex.Replace(fn, @"专业班级|班级|[Xx某]{1,3}班", grp);
+                    fn = Regex.Replace(fn, @"^[A-Za-z0-9口回囚□■▪▫\W]{1,2}\s+(?=[\u4e00-\u9fa5]|[Xx×]{2,}班)", "").Trim();
+                    fn = Regex.Replace(fn, @"专业班级|班级|[Xx×某]{1,3}班", grp);
                     if (fn.Length < 4) continue;
                     if (attSet.Add(fn)) atts.Add(fn);
                     if (zipFromList.Length == 0 && fn.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
@@ -1409,7 +1479,7 @@ namespace Pharm02Collector
             if (info.template.Length == 0 && info.subItemsText.Length > 0) info.template = "{学号}-{姓名}-{任务名}";
 
             Match zm = Regex.Match(joined, @"(?:压缩包|打包|总文件|文件夹)(?:命名|名称|名)?(?:为|要求)?[：:是为\s]*[“""「《]?([^”""」》，。；\n]{2,40})");
-            if (zm.Success) info.zipName = Regex.Replace(Regex.Replace(StripQuotes(zm.Groups[1].Value), @"专业班级|班级|[Xx某]{1,3}班", grp), @"\.(?:zip|rar|7z)$", "", RegexOptions.IgnoreCase).Trim();
+            if (zm.Success) info.zipName = Regex.Replace(Regex.Replace(StripQuotes(zm.Groups[1].Value), @"专业班级|班级|[Xx×某]{1,3}班", grp), @"\.(?:zip|rar|7z)$", "", RegexOptions.IgnoreCase).Trim();
             else if (zipFromList.Length > 0) info.zipName = zipFromList;
             else if (info.taskName.Length > 0) info.zipName = grp + "-" + Sanitize(info.taskName);
             return info;
@@ -3574,167 +3644,34 @@ namespace Pharm02Collector
 
         private void ShowNoticeDialog()
         {
-            Form dlg = new Form { Text = "识别通知要求", ClientSize = new System.Drawing.Size(520, 520), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font, AllowDrop = true, KeyPreview = true };
-            dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
-            dlg.Controls.Add(new Label { Text = "粘贴文字、拖入通知截图，或按 Ctrl+V 直接粘贴截图", ForeColor = _muted, Location = new System.Drawing.Point(20, 16), AutoSize = true });
-            AppleButton bPick = new AppleButton { Text = "选图片识别", Primary = true, CornerRadius = 8, Location = new System.Drawing.Point(378, 10), Size = new System.Drawing.Size(122, 30), Font = new Font("Microsoft YaHei UI", 8.5f, System.Drawing.FontStyle.Bold) };
-            dlg.Controls.Add(bPick);
-
-            TextBox tbRaw = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, AllowDrop = true, Location = new System.Drawing.Point(20, 46), Size = new System.Drawing.Size(480, 106) };
-            dlg.Controls.Add(tbRaw);
-            Label lblOcr = new Label { Text = "支持 .png / .jpg / .jpeg / .bmp / .webp 截图离线识别", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), Location = new System.Drawing.Point(20, 156), Size = new System.Drawing.Size(480, 20) };
-            dlg.Controls.Add(lblOcr);
-
-            dlg.Controls.Add(new Label { Text = "任务名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 192), AutoSize = true });
-            AppleInput inT = new AppleInput { Location = new System.Drawing.Point(104, 184), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "截止时间", ForeColor = _muted, Location = new System.Drawing.Point(20, 234), AutoSize = true });
-            AppleInput inD = new AppleInput { Location = new System.Drawing.Point(104, 226), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "多材料子项", ForeColor = _muted, Location = new System.Drawing.Point(20, 276), AutoSize = true });
-            AppleInput inSub = new AppleInput { Value = string.Join("、", _subItems.ToArray()), Location = new System.Drawing.Point(104, 268), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "命名格式", ForeColor = _muted, Location = new System.Drawing.Point(20, 318), AutoSize = true });
-            AppleInput inTpl = new AppleInput { Location = new System.Drawing.Point(104, 310), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "压缩包名", ForeColor = _muted, Location = new System.Drawing.Point(20, 360), AutoSize = true });
-            AppleInput inZ = new AppleInput { Location = new System.Drawing.Point(104, 352), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "发给邮箱", ForeColor = _muted, Location = new System.Drawing.Point(20, 402), AutoSize = true });
-            AppleInput inEmail = new AppleInput { Value = _targetEmail, Location = new System.Drawing.Point(104, 394), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(inT); dlg.Controls.Add(inD); dlg.Controls.Add(inSub); dlg.Controls.Add(inTpl); dlg.Controls.Add(inZ); dlg.Controls.Add(inEmail);
-
-            List<string> parsedAttachments = new List<string>(_extraAttachments);
-            tbRaw.TextChanged += delegate
+            using (NoticeDialog dlg = new NoticeDialog(_bg, _text, _muted, Font, _activeGroup.name, _inSummary.Value, _subItems, _targetEmail, _extraAttachments))
             {
-                NoticeInfo info = Core.ParseNotice(tbRaw.Text, _activeGroup.name);
-                if (!string.IsNullOrEmpty(info.taskName)) inT.Value = info.taskName;
-                if (!string.IsNullOrEmpty(info.deadline)) inD.Value = info.deadline;
-                if (!string.IsNullOrEmpty(info.subItemsText)) inSub.Value = info.subItemsText;
-                if (!string.IsNullOrEmpty(info.template)) inTpl.Value = info.template;
-                if (!string.IsNullOrEmpty(info.zipName)) inZ.Value = info.zipName;
-                if (!string.IsNullOrEmpty(info.email)) inEmail.Value = info.email;
-                parsedAttachments.Clear();
-                if (!string.IsNullOrEmpty(info.attachmentsText))
+                bool wasPaused = _paused;
+                _paused = true;
+                try
                 {
-                    foreach (string ln in info.attachmentsText.Split('\n'))
-                        if (!string.IsNullOrWhiteSpace(ln)) parsedAttachments.Add(ln.Trim());
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 }
-            };
+                finally { _paused = wasPaused; }
 
-            Action<string, bool> runOcr = delegate(string imgPath, bool deleteAfter)
-            {
-                bPick.Enabled = false;
-                lblOcr.ForeColor = _muted;
-                lblOcr.Text = "正在离线识别图片文字…";
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    string err;
-                    string txt = Core.OcrImageFile(imgPath, out err);
-                    if (deleteAfter) { try { File.Delete(imgPath); } catch { } }
-                    if (dlg.IsDisposed || !dlg.IsHandleCreated) return;
-                    try
-                    {
-                        dlg.BeginInvoke((MethodInvoker)delegate
-                        {
-                            if (dlg.IsDisposed) return;
-                            bPick.Enabled = true;
-                            if (!string.IsNullOrEmpty(err))
-                            {
-                                lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
-                                lblOcr.Text = err;
-                                return;
-                            }
-                            inT.Value = ""; inD.Value = ""; inSub.Value = ""; inTpl.Value = ""; inZ.Value = ""; inEmail.Value = "";
-                            parsedAttachments.Clear();
-                            tbRaw.Text = txt;
-                            lblOcr.ForeColor = Color.FromArgb(30, 126, 52);
-                            lblOcr.Text = "识别完成，请确认下方字段后点「确认套用」" + (parsedAttachments.Count > 0 ? "（已识别 " + parsedAttachments.Count + " 个附件名）" : "");
-                        });
-                    }
-                    catch { }
-                });
-            };
-
-            bPick.Click += delegate
-            {
-                using (OpenFileDialog ofd = new OpenFileDialog { Title = "选择通知截图", Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.webp" })
-                {
-                    if (ofd.ShowDialog(dlg) == DialogResult.OK) runOcr(ofd.FileName, false);
-                }
-            };
-
-            HashSet<string> ocrExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".bmp", ".webp" };
-            DragEventHandler onDragEnter = delegate(object s, System.Windows.Forms.DragEventArgs e)
-            {
-                if (e.Data.GetDataPresent(System.Windows.Forms.DataFormats.FileDrop))
-                    e.Effect = System.Windows.Forms.DragDropEffects.Copy;
-            };
-            DragEventHandler onDragDrop = delegate(object s, System.Windows.Forms.DragEventArgs e)
-            {
-                string[] files = e.Data.GetData(System.Windows.Forms.DataFormats.FileDrop) as string[];
-                if (files == null || files.Length == 0) return;
-                string f = files[0];
-                string ext = Path.GetExtension(f);
-                if (ocrExts.Contains(ext)) runOcr(f, false);
-                else if (string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
-                {
-                    try { tbRaw.Text = File.ReadAllText(f, Encoding.UTF8); lblOcr.Text = "已载入文本文件，请确认下方字段"; }
-                    catch (Exception ex) { lblOcr.Text = "读取失败：" + ex.Message; }
-                }
-                else
-                {
-                    lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
-                    lblOcr.Text = "请拖入图片（png/jpg/bmp/webp）或 .txt 文本文件";
-                }
-            };
-            dlg.DragEnter += onDragEnter; dlg.DragDrop += onDragDrop;
-            tbRaw.DragEnter += onDragEnter; tbRaw.DragDrop += onDragDrop;
-
-            dlg.KeyDown += delegate(object s, KeyEventArgs e)
-            {
-                if (e.Control && e.KeyCode == Keys.V && System.Windows.Forms.Clipboard.ContainsImage())
-                {
-                    e.Handled = true; e.SuppressKeyPress = true;
-                    try
-                    {
-                        using (System.Drawing.Image img = System.Windows.Forms.Clipboard.GetImage())
-                        {
-                            if (img == null) return;
-                            string tmpPng = Path.Combine(Path.GetTempPath(), "pharm02_ocr_" + Guid.NewGuid().ToString("N") + ".png");
-                            img.Save(tmpPng, ImageFormat.Png);
-                            runOcr(tmpPng, true);
-                        }
-                    }
-                    catch (Exception ex) { lblOcr.Text = "读取剪贴板图片失败：" + ex.Message; }
-                }
-            };
-
-            // Pre-fill from 备注 bar if user already pasted notice text there
-            if (!string.IsNullOrWhiteSpace(_inSummary.Value)) tbRaw.Text = _inSummary.Value;
-
-            AppleButton bApply = new AppleButton { Text = "确认套用", Primary = true, Pill = true, Location = new System.Drawing.Point(364, 456), Size = new System.Drawing.Size(136, 38) };
-            bApply.Click += delegate
-            {
                 string oldTpl = _template;
-                if (!string.IsNullOrWhiteSpace(inT.Value)) _inTask.Value = inT.Value.Trim();
-                if (!string.IsNullOrWhiteSpace(inD.Value)) _deadline = inD.Value.Trim();
-                _subItems = Core.ParseSubItems(inSub.Value);
+                if (!string.IsNullOrWhiteSpace(dlg.TaskName)) _inTask.Value = dlg.TaskName;
+                if (!string.IsNullOrWhiteSpace(dlg.Deadline)) _deadline = dlg.Deadline;
+                _subItems = Core.ParseSubItems(dlg.SubItemsText);
                 _activeSubItem = "";
-                _targetEmail = (inEmail.Value ?? "").Trim();
-                _extraAttachments = new List<string>(parsedAttachments);
-                if (!string.IsNullOrWhiteSpace(inTpl.Value)) { _template = inTpl.Value.Trim(); _setTpl.Value = _template; SaveGroups(); SaveConfig(); }
-                if (!string.IsNullOrWhiteSpace(inZ.Value)) _customZipName = inZ.Value.Trim();
-                if (string.IsNullOrWhiteSpace(_inSummary.Value) && !string.IsNullOrWhiteSpace(tbRaw.Text))
+                _targetEmail = dlg.Email;
+                _extraAttachments = new List<string>(dlg.Attachments);
+                if (!string.IsNullOrWhiteSpace(dlg.Template)) { _template = dlg.Template; _setTpl.Value = _template; SaveGroups(); SaveConfig(); }
+                if (!string.IsNullOrWhiteSpace(dlg.ZipName)) _customZipName = dlg.ZipName;
+                if (string.IsNullOrWhiteSpace(_inSummary.Value) && !string.IsNullOrWhiteSpace(dlg.RawText))
                 {
-                    string flat = Regex.Replace(tbRaw.Text.Trim(), @"\s+", " ");
+                    string flat = Regex.Replace(dlg.RawText.Trim(), @"\s+", " ");
                     _inSummary.Value = flat.Length > 60 ? flat.Substring(0, 60) : flat;
                 }
                 RebuildSubItemBar();
                 RefreshAll(_subItems.Count > 0 ? "已启用多材料核对（" + _subItems.Count + " 项）" : "已套用通知要求");
-                dlg.Close();
                 MaybeOfferBatchRename(oldTpl, _template);
-            };
-            dlg.Controls.Add(bApply);
-            bool wasPaused = _paused;
-            _paused = true;
-            try { dlg.ShowDialog(this); }
-            finally { _paused = wasPaused; }
+            }
         }
 
         private void ShowMissingDialog()
@@ -3789,6 +3726,436 @@ namespace Pharm02Collector
             string cmd = string.Format("/c ping -n 2 127.0.0.1 >nul & move /y \"{0}\" \"{1}\" & start \"\" \"{1}\"", upd.NewExePath, _exePath);
             Process.Start(new ProcessStartInfo("cmd.exe", cmd) { CreateNoWindow = true, UseShellExecute = false });
             Application.Exit();
+        }
+    }
+
+    class NoticeDialog : Form
+    {
+        private sealed class OcrCanvas : Panel
+        {
+            public OcrCanvas() { DoubleBuffered = true; ResizeRedraw = true; }
+        }
+
+        private static readonly HashSet<string> ImgExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".bmp", ".webp" };
+        private readonly Color _bg, _text, _muted;
+        private readonly string _groupName;
+        private readonly OcrCanvas _imgCanvas;
+        private readonly Label _lblLeftTitle, _lblZoom, _lblOcr;
+        private readonly Label[] _fieldLabels;
+        private readonly AppleButton _btnZoomOut, _btnZoomIn, _btnFit, _btnPick, _btnPaste, _btnClear, _btnApply;
+        private readonly TextBox _tbRaw;
+        private readonly AppleInput _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt;
+        private Bitmap _previewImg;
+        private float _zoom = 1.0f, _panX = 0f, _panY = 0f;
+        private bool _dragging = false, _hasFit = false;
+        private System.Drawing.Point _dragStart;
+        private float _panStartX, _panStartY;
+
+        public string TaskName { get { return (_inT.Value ?? "").Trim(); } }
+        public string Deadline { get { return (_inD.Value ?? "").Trim(); } }
+        public string SubItemsText { get { return (_inSub.Value ?? "").Trim(); } }
+        public string Template { get { return (_inTpl.Value ?? "").Trim(); } }
+        public string ZipName { get { return (_inZ.Value ?? "").Trim(); } }
+        public string Email { get { return (_inEmail.Value ?? "").Trim(); } }
+        public string RawText { get { return _tbRaw.Text ?? ""; } }
+        public List<string> Attachments { get; private set; }
+
+        public NoticeDialog(Color bg, Color text, Color muted, Font font, string groupName, string initialSummary, List<string> initialSubs, string initialEmail, List<string> initialAtts)
+        {
+            _bg = bg; _text = text; _muted = muted; _groupName = groupName;
+            Attachments = new List<string>(initialAtts ?? new List<string>());
+
+            Text = "识别通知要求（可拉伸/最大化 · 左图右文对照）";
+            ClientSize = new System.Drawing.Size(1020, 680);
+            MinimumSize = new System.Drawing.Size(820, 580);
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true; MinimizeBox = true;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = _bg; Font = font; AllowDrop = true;
+            HandleCreated += delegate { Native.BlendTitleBar(Handle, _bg); };
+
+            _lblLeftTitle = new Label { Text = "原图对照（滚轮缩放 / 拖动）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 9f, System.Drawing.FontStyle.Bold), AutoSize = true };
+            _btnZoomOut = new AppleButton { Text = "−", Subtle = true, CornerRadius = 6, Size = new System.Drawing.Size(34, 28), Font = new Font("Microsoft YaHei UI", 10f, System.Drawing.FontStyle.Bold) };
+            _lblZoom = new Label { Text = "100%", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), TextAlign = ContentAlignment.MiddleCenter, Size = new System.Drawing.Size(48, 28) };
+            _btnZoomIn = new AppleButton { Text = "+", Subtle = true, CornerRadius = 6, Size = new System.Drawing.Size(34, 28), Font = new Font("Microsoft YaHei UI", 10f, System.Drawing.FontStyle.Bold) };
+            _btnFit = new AppleButton { Text = "适配", Subtle = true, CornerRadius = 6, Size = new System.Drawing.Size(54, 28), Font = new Font("Microsoft YaHei UI", 8.5f) };
+            _btnZoomOut.Click += delegate { ZoomBy(0.8f, new System.Drawing.Point(_imgCanvas.Width / 2, _imgCanvas.Height / 2)); };
+            _btnZoomIn.Click += delegate { ZoomBy(1.25f, new System.Drawing.Point(_imgCanvas.Width / 2, _imgCanvas.Height / 2)); };
+            _btnFit.Click += delegate { FitImage(); };
+
+            _imgCanvas = new OcrCanvas { BackColor = Color.FromArgb(245, 246, 249), AllowDrop = true, Cursor = Cursors.Hand };
+            _imgCanvas.Paint += PaintCanvas;
+            _imgCanvas.MouseWheel += delegate(object s, MouseEventArgs e)
+            {
+                if (_previewImg == null) return;
+                ZoomBy(e.Delta > 0 ? 1.15f : 0.87f, e.Location);
+            };
+            _imgCanvas.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                if (_previewImg == null) { PickImageAndOcr(); return; }
+                _dragging = true; _dragStart = e.Location; _panStartX = _panX; _panStartY = _panY;
+                _imgCanvas.Cursor = Cursors.SizeAll;
+            };
+            _imgCanvas.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (!_dragging || _previewImg == null) return;
+                _panX = _panStartX + (e.X - _dragStart.X);
+                _panY = _panStartY + (e.Y - _dragStart.Y);
+                _imgCanvas.Invalidate();
+            };
+            _imgCanvas.MouseUp += delegate
+            {
+                _dragging = false;
+                _imgCanvas.Cursor = _previewImg == null ? Cursors.Hand : Cursors.Default;
+            };
+            _imgCanvas.DoubleClick += delegate
+            {
+                if (_previewImg == null) return;
+                float fit = ComputeFitZoom();
+                if (Math.Abs(_zoom - fit) < 0.05f) { float z = fit < 0.9f ? 1.0f : 1.5f; SetZoomAt(z, new System.Drawing.Point(_imgCanvas.Width / 2, _imgCanvas.Height / 2)); }
+                else FitImage();
+            };
+
+            _btnPick = new AppleButton { Text = "选图片识别", Primary = true, CornerRadius = 8, Size = new System.Drawing.Size(120, 32), Font = new Font("Microsoft YaHei UI", 9f, System.Drawing.FontStyle.Bold) };
+            _btnPaste = new AppleButton { Text = "粘贴截图", Subtle = true, CornerRadius = 8, Size = new System.Drawing.Size(102, 32), Font = new Font("Microsoft YaHei UI", 9f, System.Drawing.FontStyle.Bold) };
+            _btnClear = new AppleButton { Text = "清空", Subtle = true, CornerRadius = 8, Size = new System.Drawing.Size(68, 32), Font = new Font("Microsoft YaHei UI", 9f) };
+            _btnPick.Click += delegate { PickImageAndOcr(); };
+            _btnPaste.Click += delegate { if (!TryPasteImageFromClipboard()) { _lblOcr.ForeColor = Color.FromArgb(196, 62, 52); _lblOcr.Text = "剪贴板里没有图片（请先截图或复制图片）"; } };
+            _btnClear.Click += delegate { ClearAll(); };
+
+            _lblOcr = new Label { Text = "支持拖入截图、选图或 Ctrl+V 粘贴截图（已启用2倍高清放大识别）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), AutoEllipsis = true };
+            _tbRaw = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, WordWrap = true, AllowDrop = true, Font = new Font("Microsoft YaHei UI", 9.5f) };
+
+            string[] names = new string[] { "任务名称", "截止时间", "多材料子项", "命名格式", "压缩包名", "发给邮箱", "附件清单" };
+            _fieldLabels = new Label[names.Length];
+            for (int i = 0; i < names.Length; i++)
+                _fieldLabels[i] = new Label { Text = names[i], ForeColor = _muted, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+
+            _inT = new AppleInput();
+            _inD = new AppleInput();
+            _inSub = new AppleInput { Value = string.Join("、", (initialSubs ?? new List<string>()).ToArray()) };
+            _inTpl = new AppleInput();
+            _inZ = new AppleInput();
+            _inEmail = new AppleInput { Value = initialEmail ?? "" };
+            _inAtt = new AppleInput { Value = string.Join("、", Attachments.ToArray()) };
+
+            _tbRaw.TextChanged += delegate
+            {
+                NoticeInfo info = Core.ParseNotice(_tbRaw.Text, _groupName);
+                if (!string.IsNullOrEmpty(info.taskName)) _inT.Value = info.taskName;
+                if (!string.IsNullOrEmpty(info.deadline)) _inD.Value = info.deadline;
+                if (!string.IsNullOrEmpty(info.subItemsText)) _inSub.Value = info.subItemsText;
+                if (!string.IsNullOrEmpty(info.template)) _inTpl.Value = info.template;
+                if (!string.IsNullOrEmpty(info.zipName)) _inZ.Value = info.zipName;
+                if (!string.IsNullOrEmpty(info.email)) _inEmail.Value = info.email;
+                if (!string.IsNullOrEmpty(info.attachmentsText))
+                {
+                    List<string> parsed = new List<string>();
+                    foreach (string ln in info.attachmentsText.Split('\n'))
+                        if (!string.IsNullOrWhiteSpace(ln)) parsed.Add(ln.Trim());
+                    if (parsed.Count > 0) _inAtt.Value = string.Join("、", parsed.ToArray());
+                }
+            };
+
+            _btnApply = new AppleButton { Text = "确认套用", Primary = true, Pill = true, Size = new System.Drawing.Size(142, 38), Font = new Font("Microsoft YaHei UI", 9.5f, System.Drawing.FontStyle.Bold) };
+            _btnApply.Click += delegate
+            {
+                Attachments.Clear();
+                foreach (string part in Regex.Split(_inAtt.Value ?? "", @"[、，,\r\n]+"))
+                {
+                    string t = part.Trim();
+                    if (t.Length > 0) Attachments.Add(t);
+                }
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
+            Controls.AddRange(new Control[]
+            {
+                _lblLeftTitle, _btnZoomOut, _lblZoom, _btnZoomIn, _btnFit, _imgCanvas,
+                _btnPick, _btnPaste, _btnClear, _lblOcr, _tbRaw,
+                _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt, _btnApply
+            });
+            foreach (Label lb in _fieldLabels) Controls.Add(lb);
+
+            DragEventHandler onDragEnter = delegate(object s, System.Windows.Forms.DragEventArgs e)
+            {
+                if (e.Data.GetDataPresent(System.Windows.Forms.DataFormats.FileDrop))
+                    e.Effect = System.Windows.Forms.DragDropEffects.Copy;
+            };
+            DragEventHandler onDragDrop = delegate(object s, System.Windows.Forms.DragEventArgs e)
+            {
+                string[] files = e.Data.GetData(System.Windows.Forms.DataFormats.FileDrop) as string[];
+                if (files == null || files.Length == 0) return;
+                HandleDroppedFile(files[0]);
+            };
+            DragEnter += onDragEnter; DragDrop += onDragDrop;
+            _imgCanvas.DragEnter += onDragEnter; _imgCanvas.DragDrop += onDragDrop;
+            _tbRaw.DragEnter += onDragEnter; _tbRaw.DragDrop += onDragDrop;
+
+            Load += delegate { LayoutAll(); };
+            Shown += delegate { LayoutAll(); if (!string.IsNullOrWhiteSpace(initialSummary)) _tbRaw.Text = NormalizeWinLines(initialSummary); };
+            Resize += delegate { if (WindowState != FormWindowState.Minimized) LayoutAll(); };
+        }
+
+        private static string NormalizeWinLines(string text)
+        {
+            return (text ?? "").Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", "\r\n");
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.V))
+            {
+                if (TryPasteImageFromClipboard()) return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (_previewImg != null) { _previewImg.Dispose(); _previewImg = null; }
+            base.OnFormClosed(e);
+        }
+
+        private bool TryPasteImageFromClipboard()
+        {
+            try
+            {
+                if (System.Windows.Forms.Clipboard.ContainsImage())
+                {
+                    using (System.Drawing.Image img = System.Windows.Forms.Clipboard.GetImage())
+                    {
+                        if (img == null) return false;
+                        string tmpPng = Path.Combine(Path.GetTempPath(), "pharm02_ocr_" + Guid.NewGuid().ToString("N") + ".png");
+                        img.Save(tmpPng, ImageFormat.Png);
+                        LoadPreviewFromImage(img);
+                        RunOcr(tmpPng, true);
+                        return true;
+                    }
+                }
+                if (System.Windows.Forms.Clipboard.ContainsFileDropList())
+                {
+                    var files = System.Windows.Forms.Clipboard.GetFileDropList();
+                    if (files.Count > 0 && ImgExts.Contains(Path.GetExtension(files[0])))
+                    {
+                        HandleDroppedFile(files[0]);
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                _lblOcr.Text = "读取剪贴板失败：" + ex.Message;
+                return true;
+            }
+            return false;
+        }
+
+        private void HandleDroppedFile(string path)
+        {
+            string ext = Path.GetExtension(path);
+            if (ImgExts.Contains(ext))
+            {
+                LoadPreviewFromFile(path);
+                RunOcr(path, false);
+            }
+            else if (string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    _tbRaw.Text = NormalizeWinLines(File.ReadAllText(path, Encoding.UTF8));
+                    _lblOcr.ForeColor = Color.FromArgb(30, 126, 52);
+                    _lblOcr.Text = "已载入文本文件，请确认下方字段";
+                }
+                catch (Exception ex)
+                {
+                    _lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                    _lblOcr.Text = "读取失败：" + ex.Message;
+                }
+            }
+            else
+            {
+                _lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                _lblOcr.Text = "请拖入图片（png/jpg/bmp/webp）或 .txt 文本文件";
+            }
+        }
+
+        private void PickImageAndOcr()
+        {
+            using (OpenFileDialog ofd = new OpenFileDialog { Title = "选择通知截图", Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.webp" })
+            {
+                if (ofd.ShowDialog(this) == DialogResult.OK) HandleDroppedFile(ofd.FileName);
+            }
+        }
+
+        private void LoadPreviewFromFile(string path)
+        {
+            try
+            {
+                using (System.Drawing.Image src = System.Drawing.Image.FromFile(path))
+                    LoadPreviewFromImage(src);
+            }
+            catch { }
+        }
+
+        private void LoadPreviewFromImage(System.Drawing.Image src)
+        {
+            Bitmap detached = new Bitmap(src);
+            if (_previewImg != null) _previewImg.Dispose();
+            _previewImg = detached;
+            _hasFit = false;
+            FitImage();
+            _imgCanvas.Cursor = Cursors.Default;
+        }
+
+        private void ClearAll()
+        {
+            if (_previewImg != null) { _previewImg.Dispose(); _previewImg = null; }
+            _imgCanvas.Cursor = Cursors.Hand;
+            _imgCanvas.Invalidate();
+            _lblZoom.Text = "100%";
+            _tbRaw.Text = "";
+            _inT.Value = ""; _inD.Value = ""; _inSub.Value = ""; _inTpl.Value = ""; _inZ.Value = ""; _inEmail.Value = ""; _inAtt.Value = "";
+            _lblOcr.ForeColor = _muted;
+            _lblOcr.Text = "已清空，可直接拖入截图、选图或按 Ctrl+V 粘贴截图";
+        }
+
+        private void RunOcr(string imgPath, bool deleteAfter)
+        {
+            _btnPick.Enabled = false; _btnPaste.Enabled = false;
+            _lblOcr.ForeColor = _muted;
+            _lblOcr.Text = "正在 2 倍高清放大并离线识别文字…";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err;
+                string txt = Core.OcrImageFile(imgPath, out err);
+                if (deleteAfter) { try { File.Delete(imgPath); } catch { } }
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed) return;
+                        _btnPick.Enabled = true; _btnPaste.Enabled = true;
+                        if (!string.IsNullOrEmpty(err))
+                        {
+                            _lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                            _lblOcr.Text = err;
+                            return;
+                        }
+                        _inT.Value = ""; _inD.Value = ""; _inSub.Value = ""; _inTpl.Value = ""; _inZ.Value = ""; _inEmail.Value = ""; _inAtt.Value = "";
+                        _tbRaw.Text = NormalizeWinLines(txt);
+                        int attCnt = string.IsNullOrWhiteSpace(_inAtt.Value) ? 0 : _inAtt.Value.Split('、').Length;
+                        _lblOcr.ForeColor = Color.FromArgb(30, 126, 52);
+                        _lblOcr.Text = "识别完成（已自动过滤状态栏/工具栏）" + (attCnt > 0 ? " · 识别到 " + attCnt + " 个附件" : "");
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private float ComputeFitZoom()
+        {
+            if (_previewImg == null || _imgCanvas.Width < 20 || _imgCanvas.Height < 20) return 1.0f;
+            float sx = (_imgCanvas.Width - 16f) / _previewImg.Width;
+            float sy = (_imgCanvas.Height - 16f) / _previewImg.Height;
+            float z = Math.Min(sx, sy);
+            return Math.Max(0.15f, Math.Min(4.0f, z));
+        }
+
+        private void FitImage()
+        {
+            if (_previewImg == null) { _lblZoom.Text = "100%"; _imgCanvas.Invalidate(); return; }
+            _zoom = ComputeFitZoom();
+            _panX = (_imgCanvas.Width - _previewImg.Width * _zoom) / 2f;
+            _panY = (_imgCanvas.Height - _previewImg.Height * _zoom) / 2f;
+            _hasFit = true;
+            _lblZoom.Text = ((int)Math.Round(_zoom * 100)) + "%";
+            _imgCanvas.Invalidate();
+        }
+
+        private void ZoomBy(float factor, System.Drawing.Point anchor)
+        {
+            if (_previewImg == null) return;
+            SetZoomAt(_zoom * factor, anchor);
+        }
+
+        private void SetZoomAt(float newZoom, System.Drawing.Point anchor)
+        {
+            if (_previewImg == null) return;
+            float z = Math.Max(0.25f, Math.Min(4.0f, newZoom));
+            float ix = (anchor.X - _panX) / _zoom;
+            float iy = (anchor.Y - _panY) / _zoom;
+            _zoom = z;
+            _panX = anchor.X - ix * _zoom;
+            _panY = anchor.Y - iy * _zoom;
+            _lblZoom.Text = ((int)Math.Round(_zoom * 100)) + "%";
+            _imgCanvas.Invalidate();
+        }
+
+        private void PaintCanvas(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            Rectangle r = new Rectangle(0, 0, _imgCanvas.Width - 1, _imgCanvas.Height - 1);
+            if (_previewImg == null)
+            {
+                using (Pen p = new Pen(Color.FromArgb(196, 200, 210), 1.5f) { DashStyle = DashStyle.Dash })
+                    g.DrawRectangle(p, 10, 10, Math.Max(1, _imgCanvas.Width - 21), Math.Max(1, _imgCanvas.Height - 21));
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                using (SolidBrush br = new SolidBrush(_muted))
+                    g.DrawString("拖入通知截图到这里\n点击选择图片，或按 Ctrl+V 粘贴", Font, br, new RectangleF(18, 18, Math.Max(1, _imgCanvas.Width - 36), Math.Max(1, _imgCanvas.Height - 36)), sf);
+                return;
+            }
+            g.DrawImage(_previewImg, _panX, _panY, _previewImg.Width * _zoom, _previewImg.Height * _zoom);
+            using (Pen bp = new Pen(Color.FromArgb(215, 218, 226), 1f))
+                g.DrawRectangle(bp, r);
+        }
+
+        private void LayoutAll()
+        {
+            int pad = 18, gap = 18;
+            int cw = ClientSize.Width, ch = ClientSize.Height;
+            int leftW = Math.Max(310, (int)((cw - pad * 2 - gap) * 0.45));
+            int rightX = pad + leftW + gap;
+            int rightW = Math.Max(360, cw - rightX - pad);
+
+            _lblLeftTitle.Location = new System.Drawing.Point(pad, pad + 6);
+            int zRight = pad + leftW;
+            _btnFit.Location = new System.Drawing.Point(zRight - _btnFit.Width, pad);
+            _btnZoomIn.Location = new System.Drawing.Point(_btnFit.Left - 4 - _btnZoomIn.Width, pad);
+            _lblZoom.Location = new System.Drawing.Point(_btnZoomIn.Left - 2 - _lblZoom.Width, pad);
+            _btnZoomOut.Location = new System.Drawing.Point(_lblZoom.Left - 2 - _btnZoomOut.Width, pad);
+            _imgCanvas.SetBounds(pad, pad + 38, leftW, Math.Max(200, ch - pad * 2 - 38));
+            if (_previewImg != null && !_hasFit) FitImage();
+
+            _btnPick.Location = new System.Drawing.Point(rightX, pad);
+            _btnPaste.Location = new System.Drawing.Point(_btnPick.Right + 10, pad);
+            _btnClear.Location = new System.Drawing.Point(_btnPaste.Right + 10, pad);
+            _lblOcr.SetBounds(rightX, pad + 40, rightW, 22);
+
+            int rowH = 34, rowGap = 9;
+            int fieldsCount = 7;
+            int fieldsTotalH = fieldsCount * rowH + (fieldsCount - 1) * rowGap;
+            int applyTop = ch - pad - _btnApply.Height;
+            int fieldsTop = applyTop - 14 - fieldsTotalH;
+            int tbTop = pad + 66;
+            int tbH = Math.Max(120, fieldsTop - 14 - tbTop);
+            _tbRaw.SetBounds(rightX, tbTop, rightW, tbH);
+
+            int lblW = 118;
+            AppleInput[] inputs = new AppleInput[] { _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt };
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                int y = fieldsTop + i * (rowH + rowGap);
+                _fieldLabels[i].SetBounds(rightX, y, lblW, rowH);
+                inputs[i].SetBounds(rightX + lblW + 6, y, Math.Max(120, rightW - lblW - 6), rowH);
+            }
+            _btnApply.Location = new System.Drawing.Point(rightX + rightW - _btnApply.Width, applyTop);
         }
     }
 
@@ -3949,10 +4316,13 @@ namespace Pharm02Collector
                     if (!pCsvTxt.Contains("实践2感想") || !pCsvTxt.Contains("实践4感想") || !pCsvTxt.Contains("实践4证明") || !pCsvTxt.Contains("完成数") || !pCsvTxt.Contains("1/3") || !pCsvTxt.Contains("全齐"))
                         throw new Exception("multi-item ExportCsv failed");
 
-                    // Noisy OCR cleanup + generic multi-item parse checks
-                    NoticeInfo ocrNi = Core.ParseNotice("4 ． 在 12 月 26 号 前 收 集 好 本 班 同 学 实 践 作 业 ： 实 践 2 感 想 和 实 践 4 感 想 和 证 明 材\n料\n6 ． 发 邮 箱 1732483335@qq “ m\nXXX班实践作业.zip\n实践2方案.wps", "药学02班");
-                    if (ocrNi.deadline != "12月26号前" || ocrNi.email != "1732483335@qq.com" || ocrNi.subItemsText != "实践2感想、实践4感想、实践4证明" || ocrNi.zipName != "药学02班实践作业" || ocrNi.attachmentsText == null || !ocrNi.attachmentsText.Contains("实践2方案.wps"))
+                    // Noisy OCR cleanup + generic multi-item + UI chrome filter checks
+                    NoticeInfo ocrNi = Core.ParseNotice("4 ． 在 12 月 26 号 前 收 集 好 本 班 同 学 实 践 作 业 ： 实 践 2 感 想 和 实 践 4 感 想 和 证 明 材\n料\n6 ． 发 邮 箱 1732483335@qq ． com\n×班实践作业， zip\n实践1 · 4心理健康实践课程打分表又 sx\n实践2方案.wps\n实践2现场照片． d 。 c ×", "药学02班");
+                    if (ocrNi.deadline != "12月26号前" || ocrNi.email != "1732483335@qq.com" || ocrNi.subItemsText != "实践2感想、实践4感想、实践4证明" || ocrNi.zipName != "药学02班实践作业" || ocrNi.attachmentsText == null || !ocrNi.attachmentsText.Contains("实践2方案.wps") || !ocrNi.attachmentsText.Contains("实践1-4心理健康实践课程打分表.xlsx") || !ocrNi.attachmentsText.Contains("实践2现场照片.docx"))
                         throw new Exception("ocr notice parse failed: " + ocrNi.deadline + "|" + ocrNi.email + "|" + ocrNi.subItemsText + "|" + ocrNi.zipName + "|" + ocrNi.attachmentsText);
+                    string filteredNoise = Core.FilterNoticeNoise("22：03\n5G\n心理委员需要做的事情\n文档结束了\n编辑\n工具");
+                    if (filteredNoise != "心理委员需要做的事情")
+                        throw new Exception("FilterNoticeNoise failed: " + filteredNoise);
 
                     NoticeInfo genNi = Core.ParseNotice("通知：请在下周三前收齐本班《安全教育》资料：观看截图、学习心得和承诺书，发至 teacher@usc.edu.cn", "药学02班");
                     if (genNi.taskName != "安全教育" || genNi.deadline != "下周三前" || genNi.subItemsText != "观看截图、学习心得、承诺书" || genNi.email != "teacher@usc.edu.cn")

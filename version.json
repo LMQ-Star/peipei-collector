@@ -1,5 +1,5 @@
 {
-  "version": "3.7.0",
+  "version": "3.8.0",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "识别通知支持直接选图/拖入截图/Ctrl+V粘贴截图（Windows内置离线中文OCR），并升级为通用多材料与附件清单自动识别引擎，不再依赖固定作业模板"
+  "notes": "识别通知窗口升级为可拉伸/最大化左图右文对照（原图滚轮缩放拖动），启用2倍高清放大离线OCR、自动过滤手机状态栏/工具栏噪声、修复Ctrl+V粘贴图片与高DPI排版重叠、新增附件清单字段"
 }
