@@ -590,9 +590,9 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.9.1";
+        public const string APP_VERSION = "3.9.2";
         public const string DEFAULT_AI_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
-        public const string DEFAULT_AI_MODEL = "qwen-vl-plus";
+        public const string DEFAULT_AI_MODEL = "qwen3-vl-plus";
         public const string CLASS_NAME = "药学02班";
         private static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" };
         private static readonly HashSet<string> DocExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".doc", ".wps", ".rtf" };
@@ -1545,7 +1545,7 @@ namespace Pharm02Collector
             string grp = string.IsNullOrWhiteSpace(groupName) ? CLASS_NAME : groupName.Trim();
             string sysPrompt =
                 "你是高校班级收作业通知解析助手，当前班级为「" + grp + "」。请理解通知截图或文字，忽略手机时间/信号/电量/编辑/阅读模式/工具栏等无关界面文字，只输出一个合法 JSON 对象（不要 markdown 代码块或额外解释），字段如下：\n" +
-                "{\"cleanText\":\"整理后的通知正文与文件列表\",\"taskName\":\"简洁任务名称\",\"deadline\":\"截止时间原话，无则空字符串\",\"subItems\":[\"若每位同学需交多项材料，列出每项名称；单项留空数组\"],\"template\":\"个人文件命名模板，用{学号}{姓名}{任务名}{班级}占位，无则默认{学号}-{姓名}-{任务名}\",\"zipName\":\"总压缩包名（不含.zip，把XXX班或班级替换为" + grp + "）\",\"email\":\"收件邮箱，无则空字符串\",\"attachments\":[\"最终要发出的所有文件名，把XXX班或班级替换为" + grp + "\"]}";
+                "{\"cleanText\":\"整理后的通知正文与文件列表\",\"taskName\":\"2-10字简洁任务名称（如实践作业、安全教育）\",\"deadline\":\"截止时间原话（如12月26号前），无则空字符串\",\"subItems\":[\"仅列出每位同学需各自上交的多份材料短名（如实践2感想、实践4感想、实践4证明），不要列班委工作步骤；若每人只交1份材料则留空数组[]\"],\"template\":\"仅限个人文件命名模板，必须使用{学号}{姓名}{任务名}{班级}占位符（严禁填.xlsx/.zip文件名），未明确要求时固定填{学号}-{姓名}-{任务名}\",\"zipName\":\"总压缩包名（不含.zip，把XXX班或班级替换为" + grp + "）\",\"email\":\"收件邮箱，无则空字符串\",\"attachments\":[\"最终要发出的所有文件名，把XXX班或班级替换为" + grp + "\"]}";
             Dictionary<string, object> sysMsg = new Dictionary<string, object>();
             sysMsg["role"] = "system"; sysMsg["content"] = sysPrompt;
 
@@ -4511,7 +4511,7 @@ namespace Pharm02Collector
             TextBox tbKey = new TextBox { Text = _aiKey, UseSystemPasswordChar = true, Location = new System.Drawing.Point(xIn, 64), Size = new System.Drawing.Size(inW, 26) };
             cfg.Controls.Add(new Label { Text = "模型名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 102), Size = new System.Drawing.Size(lblW, 28), TextAlign = ContentAlignment.MiddleLeft });
             TextBox tbModel = new TextBox { Text = string.IsNullOrWhiteSpace(_aiModel) ? Core.DEFAULT_AI_MODEL : _aiModel, Location = new System.Drawing.Point(xIn, 104), Size = new System.Drawing.Size(inW, 26) };
-            Label hint = new Label { Text = "已预填阿里云百炼/通义千问（qwen-vl-plus），只需粘贴 sk-... 密钥；密钥仅存本机 config.json，绝不上传 GitHub（也支持环境变量 DASHSCOPE_API_KEY）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.0f), Location = new System.Drawing.Point(20, 136), Size = new System.Drawing.Size(480, 36) };
+            Label hint = new Label { Text = "已预填阿里云百炼/通义千问（qwen3-vl-plus），只需粘贴 sk-... 密钥；密钥仅存本机 config.json，绝不上传 GitHub（也支持环境变量 DASHSCOPE_API_KEY）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.0f), Location = new System.Drawing.Point(20, 136), Size = new System.Drawing.Size(480, 36) };
             Label stLbl = new Label { Text = "", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), Location = new System.Drawing.Point(20, 174), Size = new System.Drawing.Size(480, 22), AutoEllipsis = true };
             AppleButton bTest = new AppleButton { Text = "测试连接", Subtle = true, CornerRadius = 8, Location = new System.Drawing.Point(20, 206), Size = new System.Drawing.Size(110, 34) };
             AppleButton bClear = new AppleButton { Text = "清空配置", Subtle = true, CornerRadius = 8, Location = new System.Drawing.Point(140, 206), Size = new System.Drawing.Size(102, 34) };

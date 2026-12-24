@@ -1,5 +1,5 @@
 {
-  "version": "3.9.1",
+  "version": "3.9.2",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "默认预填阿里云百炼（通义千问）接口地址与 qwen-vl-plus 模型，支持读取 DASHSCOPE_API_KEY 环境变量，零密钥硬编码，安全上传 GitHub"
+  "notes": "默认多模态模型升级为阿里云百炼 qwen3-vl-plus，适配 Cloudflare Worker 代理，零密钥硬编码"
 }
