@@ -1,5 +1,5 @@
 {
-  "version": "3.9.2",
+  "version": "3.9.3",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "默认多模态模型升级为阿里云百炼 qwen3-vl-plus，适配 Cloudflare Worker 代理，零密钥硬编码"
+  "notes": "默认多模态模型切换为 deepseek-v4.1-flash-1214，并延长多模态识别超时与代理 token 上限以兼容深度思考输出"
 }

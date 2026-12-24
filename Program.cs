@@ -590,9 +590,9 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.9.2";
+        public const string APP_VERSION = "3.9.3";
         public const string DEFAULT_AI_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
-        public const string DEFAULT_AI_MODEL = "qwen3-vl-plus";
+        public const string DEFAULT_AI_MODEL = "deepseek-v4.1-flash-1214";
         public const string CLASS_NAME = "药学02班";
         private static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" };
         private static readonly HashSet<string> DocExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".doc", ".wps", ".rtf" };
@@ -1571,7 +1571,7 @@ namespace Pharm02Collector
                 payload["model"] = model.Trim();
                 payload["messages"] = new object[] { sysMsg, userMsg };
                 payload["temperature"] = 0.1;
-                content = PostChatCompletion(apiUrl, apiKey, payload, 45000, out statusCode, out error);
+                content = PostChatCompletion(apiUrl, apiKey, payload, 60000, out statusCode, out error);
                 if (string.IsNullOrEmpty(error))
                 {
                     modeNote = "多模态识图";
@@ -4511,7 +4511,7 @@ namespace Pharm02Collector
             TextBox tbKey = new TextBox { Text = _aiKey, UseSystemPasswordChar = true, Location = new System.Drawing.Point(xIn, 64), Size = new System.Drawing.Size(inW, 26) };
             cfg.Controls.Add(new Label { Text = "模型名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 102), Size = new System.Drawing.Size(lblW, 28), TextAlign = ContentAlignment.MiddleLeft });
             TextBox tbModel = new TextBox { Text = string.IsNullOrWhiteSpace(_aiModel) ? Core.DEFAULT_AI_MODEL : _aiModel, Location = new System.Drawing.Point(xIn, 104), Size = new System.Drawing.Size(inW, 26) };
-            Label hint = new Label { Text = "已预填阿里云百炼/通义千问（qwen3-vl-plus），只需粘贴 sk-... 密钥；密钥仅存本机 config.json，绝不上传 GitHub（也支持环境变量 DASHSCOPE_API_KEY）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.0f), Location = new System.Drawing.Point(20, 136), Size = new System.Drawing.Size(480, 36) };
+            Label hint = new Label { Text = "已预填阿里云百炼（deepseek-v4.1-flash-1214），只需粘贴 sk-... 密钥；密钥仅存本机 config.json，绝不上传 GitHub（也支持环境变量 DASHSCOPE_API_KEY）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.0f), Location = new System.Drawing.Point(20, 136), Size = new System.Drawing.Size(480, 36) };
             Label stLbl = new Label { Text = "", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), Location = new System.Drawing.Point(20, 174), Size = new System.Drawing.Size(480, 22), AutoEllipsis = true };
             AppleButton bTest = new AppleButton { Text = "测试连接", Subtle = true, CornerRadius = 8, Location = new System.Drawing.Point(20, 206), Size = new System.Drawing.Size(110, 34) };
             AppleButton bClear = new AppleButton { Text = "清空配置", Subtle = true, CornerRadius = 8, Location = new System.Drawing.Point(140, 206), Size = new System.Drawing.Size(102, 34) };
