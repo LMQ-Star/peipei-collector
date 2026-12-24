@@ -1,5 +1,5 @@
 {
-  "version": "3.8.0",
+  "version": "3.9.0",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "识别通知窗口升级为可拉伸/最大化左图右文对照（原图滚轮缩放拖动），启用2倍高清放大离线OCR、自动过滤手机状态栏/工具栏噪声、修复Ctrl+V粘贴图片与高DPI排版重叠、新增附件清单字段"
+  "notes": "识别通知接入可配置 OpenAI 兼容 AI 接口（支持多模态识图、纯文本模型 OCR+AI 自动切换、失败自动降级本地离线OCR、连接测试，密钥仅存本机 config.json）"
 }

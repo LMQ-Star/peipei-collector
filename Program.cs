@@ -40,6 +40,9 @@ namespace Pharm02Collector
         public string saveRoot { get; set; }
         public string template { get; set; }
         public string activeGroup { get; set; }
+        public string aiApiUrl { get; set; }
+        public string aiApiKey { get; set; }
+        public string aiModel { get; set; }
     }
 
     public class UpdateManifest
@@ -587,7 +590,7 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.8.0";
+        public const string APP_VERSION = "3.9.0";
         public const string CLASS_NAME = "药学02班";
         private static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" };
         private static readonly HashSet<string> DocExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".doc", ".wps", ".rtf" };
@@ -1292,6 +1295,325 @@ namespace Pharm02Collector
             }
         }
 
+        public static string NormalizeChatUrl(string baseUrl)
+        {
+            string u = (baseUrl ?? "").Trim().TrimEnd('/');
+            if (u.Length == 0) return "";
+            if (u.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) return u;
+            if (u.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+                || u.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase)
+                || u.EndsWith("/openai", StringComparison.OrdinalIgnoreCase)
+                || u.EndsWith("/api/v3", StringComparison.OrdinalIgnoreCase)
+                || Regex.IsMatch(u, @"/v[1-4]/", RegexOptions.IgnoreCase))
+                return u + "/chat/completions";
+            return u + "/v1/chat/completions";
+        }
+
+        private static string EncodeImageForAiDataUrl(string imagePath)
+        {
+            using (System.Drawing.Image src = System.Drawing.Image.FromFile(imagePath))
+            {
+                int w = src.Width, h = src.Height;
+                int maxSide = Math.Max(w, h);
+                if (maxSide > 1600)
+                {
+                    double r = 1600.0 / maxSide;
+                    w = Math.Max(1, (int)Math.Round(w * r));
+                    h = Math.Max(1, (int)Math.Round(h * r));
+                }
+                using (Bitmap bmp = new Bitmap(w, h))
+                using (Graphics g = Graphics.FromImage(bmp))
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.Clear(Color.White);
+                    g.DrawImage(src, 0, 0, w, h);
+                    System.Drawing.Imaging.ImageCodecInfo jpgCodec = null;
+                    foreach (System.Drawing.Imaging.ImageCodecInfo c in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders())
+                        if (c.MimeType == "image/jpeg") { jpgCodec = c; break; }
+                    if (jpgCodec != null)
+                    {
+                        using (System.Drawing.Imaging.EncoderParameters ep = new System.Drawing.Imaging.EncoderParameters(1))
+                        {
+                            ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L);
+                            bmp.Save(ms, jpgCodec, ep);
+                        }
+                        return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
+                    }
+                    bmp.Save(ms, ImageFormat.Png);
+                    return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+                }
+            }
+        }
+
+        private static string DictStr(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return "";
+            return v.ToString().Trim();
+        }
+
+        private static List<string> DictStrList(Dictionary<string, object> d, string key)
+        {
+            List<string> list = new List<string>();
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return list;
+            string sv = v as string;
+            if (sv != null)
+            {
+                foreach (string p in Regex.Split(sv, @"[、，,\r\n]+"))
+                    if (p.Trim().Length > 0) list.Add(p.Trim());
+                return list;
+            }
+            System.Collections.IEnumerable seq = v as System.Collections.IEnumerable;
+            if (seq != null)
+            {
+                foreach (object item in seq)
+                {
+                    if (item == null) continue;
+                    string s = item.ToString().Trim();
+                    if (s.Length > 0) list.Add(s);
+                }
+            }
+            return list;
+        }
+
+        public static NoticeInfo ParseAiNoticeJson(string content, string groupName, out string cleanText)
+        {
+            cleanText = "";
+            string grp = string.IsNullOrWhiteSpace(groupName) ? CLASS_NAME : groupName.Trim();
+            string s = (content ?? "").Trim();
+            if (s.Length == 0) return null;
+            s = Regex.Replace(s, @"^```(?:json)?\s*", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, @"\s*```$", "");
+            int l = s.IndexOf('{');
+            int r = s.LastIndexOf('}');
+            if (l < 0 || r <= l) return null;
+            string json = s.Substring(l, r - l + 1);
+            Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            if (d == null) return null;
+
+            cleanText = DictStr(d, "cleanText");
+            string taskName = DictStr(d, "taskName");
+            string deadline = DictStr(d, "deadline");
+            string template = DictStr(d, "template");
+            string email = DictStr(d, "email");
+            string zipRaw = DictStr(d, "zipName");
+            string zipName = zipRaw.Length > 0
+                ? Regex.Replace(Regex.Replace(StripQuotes(zipRaw), @"专业班级|班级|[Xx×某]{1,3}班", grp), @"\.(?:zip|rar|7z)$", "", RegexOptions.IgnoreCase).Trim()
+                : "";
+            if (zipName.Length == 0 && taskName.Length > 0) zipName = grp + "-" + Sanitize(taskName);
+
+            List<string> subs = DictStrList(d, "subItems");
+            List<string> attsRaw = DictStrList(d, "attachments");
+            List<string> atts = new List<string>();
+            foreach (string a in attsRaw)
+            {
+                string na = Regex.Replace(a, @"专业班级|班级|[Xx×某]{1,3}班", grp).Trim();
+                if (na.Length > 0) atts.Add(na);
+            }
+            string flat = Regex.Replace(cleanText, @"\s+", " ").Trim();
+            return new NoticeInfo
+            {
+                taskName = taskName,
+                deadline = deadline,
+                template = template,
+                zipName = zipName,
+                email = email,
+                subItemsText = string.Join("、", subs.ToArray()),
+                attachmentsText = string.Join("\n", atts.ToArray()),
+                summary = flat.Length > 60 ? flat.Substring(0, 60) : flat
+            };
+        }
+
+        private static string PostChatCompletion(string apiUrl, string apiKey, Dictionary<string, object> payload, int timeoutMs, out int statusCode, out string error)
+        {
+            statusCode = 0; error = "";
+            string endpoint = NormalizeChatUrl(apiUrl);
+            if (endpoint.Length == 0) { error = "未填写接口地址"; return ""; }
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(endpoint);
+                req.Method = "POST";
+                req.ContentType = "application/json; charset=utf-8";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.UserAgent = "Pharm02Collector/" + APP_VERSION;
+                if (!string.IsNullOrWhiteSpace(apiKey))
+                    req.Headers["Authorization"] = "Bearer " + apiKey.Trim();
+                string body = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 }.Serialize(payload);
+                byte[] bytes = Encoding.UTF8.GetBytes(body);
+                req.ContentLength = bytes.Length;
+                using (Stream st = req.GetRequestStream()) st.Write(bytes, 0, bytes.Length);
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    statusCode = (int)resp.StatusCode;
+                    return ExtractChatContent(sr.ReadToEnd(), out error);
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse hwr = wex.Response as HttpWebResponse;
+                string detail = "";
+                if (hwr != null)
+                {
+                    statusCode = (int)hwr.StatusCode;
+                    try
+                    {
+                        using (StreamReader sr = new StreamReader(hwr.GetResponseStream(), Encoding.UTF8))
+                            detail = sr.ReadToEnd();
+                    }
+                    catch { }
+                }
+                if (detail.Length > 180) detail = detail.Substring(0, 180);
+                error = statusCode > 0
+                    ? ("HTTP " + statusCode + (detail.Length > 0 ? "：" + Regex.Replace(detail, @"\s+", " ") : ""))
+                    : wex.Message;
+                return "";
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return "";
+            }
+        }
+
+        private static string ExtractChatContent(string respJson, out string error)
+        {
+            error = "";
+            try
+            {
+                Dictionary<string, object> root = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.Deserialize<Dictionary<string, object>>(respJson);
+                object choicesObj;
+                if (root == null || !root.TryGetValue("choices", out choicesObj)) { error = "接口返回缺少 choices"; return ""; }
+                System.Collections.IEnumerable choices = choicesObj as System.Collections.IEnumerable;
+                if (choices == null) { error = "接口返回 choices 格式异常"; return ""; }
+                foreach (object c in choices)
+                {
+                    Dictionary<string, object> cd = c as Dictionary<string, object>;
+                    if (cd == null || !cd.ContainsKey("message")) continue;
+                    Dictionary<string, object> md = cd["message"] as Dictionary<string, object>;
+                    if (md == null || !md.ContainsKey("content") || md["content"] == null) continue;
+                    string str = md["content"] as string;
+                    if (str != null) return str;
+                    System.Collections.IEnumerable parts = md["content"] as System.Collections.IEnumerable;
+                    if (parts != null)
+                    {
+                        StringBuilder sb = new StringBuilder();
+                        foreach (object p in parts)
+                        {
+                            Dictionary<string, object> pd = p as Dictionary<string, object>;
+                            if (pd != null && pd.ContainsKey("text") && pd["text"] != null) sb.Append(pd["text"].ToString());
+                        }
+                        if (sb.Length > 0) return sb.ToString();
+                    }
+                }
+                error = "接口返回内容为空";
+                return "";
+            }
+            catch (Exception ex) { error = "解析接口响应失败：" + ex.Message; return ""; }
+        }
+
+        public static bool TestAiConnection(string apiUrl, string apiKey, string model, out string message)
+        {
+            message = "";
+            if (string.IsNullOrWhiteSpace(apiUrl) || string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(model))
+            {
+                message = "请填全接口地址、API Key 和模型名称";
+                return false;
+            }
+            Dictionary<string, object> msg = new Dictionary<string, object>();
+            msg["role"] = "user"; msg["content"] = "只回复OK";
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["model"] = model.Trim();
+            payload["messages"] = new object[] { msg };
+            payload["max_tokens"] = 8;
+            int code; string err;
+            string reply = PostChatCompletion(apiUrl, apiKey, payload, 15000, out code, out err);
+            if (!string.IsNullOrEmpty(err)) { message = "连接失败：" + err; return false; }
+            message = "连接成功：" + (reply.Length > 30 ? reply.Substring(0, 30) : reply).Trim();
+            return true;
+        }
+
+        public static NoticeInfo AnalyzeNoticeWithAi(string apiUrl, string apiKey, string model, string groupName, string imagePath, string rawText, out string cleanText, out string modeNote, out string error)
+        {
+            cleanText = ""; modeNote = ""; error = "";
+            string grp = string.IsNullOrWhiteSpace(groupName) ? CLASS_NAME : groupName.Trim();
+            string sysPrompt =
+                "你是高校班级收作业通知解析助手，当前班级为「" + grp + "」。请理解通知截图或文字，忽略手机时间/信号/电量/编辑/阅读模式/工具栏等无关界面文字，只输出一个合法 JSON 对象（不要 markdown 代码块或额外解释），字段如下：\n" +
+                "{\"cleanText\":\"整理后的通知正文与文件列表\",\"taskName\":\"简洁任务名称\",\"deadline\":\"截止时间原话，无则空字符串\",\"subItems\":[\"若每位同学需交多项材料，列出每项名称；单项留空数组\"],\"template\":\"个人文件命名模板，用{学号}{姓名}{任务名}{班级}占位，无则默认{学号}-{姓名}-{任务名}\",\"zipName\":\"总压缩包名（不含.zip，把XXX班或班级替换为" + grp + "）\",\"email\":\"收件邮箱，无则空字符串\",\"attachments\":[\"最终要发出的所有文件名，把XXX班或班级替换为" + grp + "\"]}";
+            Dictionary<string, object> sysMsg = new Dictionary<string, object>();
+            sysMsg["role"] = "system"; sysMsg["content"] = sysPrompt;
+
+            string content = "";
+            int statusCode = 0;
+            bool hasImage = !string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath);
+            string textToSend = (rawText ?? "").Trim();
+
+            if (hasImage)
+            {
+                string dataUrl;
+                try { dataUrl = EncodeImageForAiDataUrl(imagePath); }
+                catch (Exception ex) { error = "读取图片失败：" + ex.Message; return null; }
+                Dictionary<string, object> pText = new Dictionary<string, object>();
+                pText["type"] = "text"; pText["text"] = "请精准识别并结构化解析这张作业通知截图。";
+                Dictionary<string, object> imgUrlObj = new Dictionary<string, object>();
+                imgUrlObj["url"] = dataUrl;
+                Dictionary<string, object> pImg = new Dictionary<string, object>();
+                pImg["type"] = "image_url"; pImg["image_url"] = imgUrlObj;
+                Dictionary<string, object> userMsg = new Dictionary<string, object>();
+                userMsg["role"] = "user"; userMsg["content"] = new object[] { pText, pImg };
+                Dictionary<string, object> payload = new Dictionary<string, object>();
+                payload["model"] = model.Trim();
+                payload["messages"] = new object[] { sysMsg, userMsg };
+                payload["temperature"] = 0.1;
+                content = PostChatCompletion(apiUrl, apiKey, payload, 45000, out statusCode, out error);
+                if (string.IsNullOrEmpty(error))
+                {
+                    modeNote = "多模态识图";
+                }
+                else if (statusCode == 400 || statusCode == 422)
+                {
+                    string ocrErr;
+                    string ocrTxt = OcrImageFile(imagePath, out ocrErr);
+                    if (ocrTxt.Length == 0) { error = "模型不支持图片且本地OCR失败：" + ocrErr; return null; }
+                    textToSend = ocrTxt;
+                    error = "";
+                    modeNote = "OCR + AI 理解";
+                }
+                else return null;
+            }
+
+            if (content.Length == 0)
+            {
+                if (textToSend.Length == 0) { error = "没有可解析的通知内容"; return null; }
+                Dictionary<string, object> userMsg = new Dictionary<string, object>();
+                userMsg["role"] = "user"; userMsg["content"] = "请解析以下通知：\n" + textToSend;
+                Dictionary<string, object> payload = new Dictionary<string, object>();
+                payload["model"] = model.Trim();
+                payload["messages"] = new object[] { sysMsg, userMsg };
+                payload["temperature"] = 0.1;
+                content = PostChatCompletion(apiUrl, apiKey, payload, 35000, out statusCode, out error);
+                if (!string.IsNullOrEmpty(error)) return null;
+                if (modeNote.Length == 0) modeNote = "文本 AI 理解";
+            }
+
+            try
+            {
+                NoticeInfo info = ParseAiNoticeJson(content, grp, out cleanText);
+                if (info == null) { error = "AI 返回格式异常，无法解析 JSON"; return null; }
+                if (string.IsNullOrEmpty(cleanText) && textToSend.Length > 0) cleanText = textToSend;
+                return info;
+            }
+            catch (Exception ex)
+            {
+                error = "AI 返回 JSON 解析失败：" + ex.Message;
+                return null;
+            }
+        }
+
         public static string MatchSubItem(List<string> subItems, string fileName, bool isImage)
         {
             if (subItems == null || subItems.Count == 0 || string.IsNullOrWhiteSpace(fileName)) return "";
@@ -1870,7 +2192,7 @@ namespace Pharm02Collector
         private List<GroupProfile> _groups;
         private GroupProfile _activeGroup;
         private List<Student> _roster;
-        private string _saveRoot, _template, _manifestUrl;
+        private string _saveRoot, _template, _manifestUrl, _aiApiUrl = "", _aiApiKey = "", _aiModel = "";
         private string _deadline = "", _customZipName = "", _targetEmail = "", _activeSubItem = "", _activeView = "overview", _rosterFilter = "all";
         private List<string> _subItems = new List<string>();
         private List<string> _extraAttachments = new List<string>();
@@ -1970,6 +2292,9 @@ namespace Pharm02Collector
             _roster = _activeGroup.roster;
             _template = string.IsNullOrWhiteSpace(_activeGroup.template) ? defaultTpl : _activeGroup.template;
             _manifestUrl = cfg.updateManifestUrl ?? "";
+            _aiApiUrl = cfg.aiApiUrl ?? "";
+            _aiApiKey = cfg.aiApiKey ?? "";
+            _aiModel = cfg.aiModel ?? "";
             _saveRoot = string.IsNullOrWhiteSpace(cfg.saveRoot) ? Path.Combine(_appDir, "收集箱") : cfg.saveRoot;
             try { Directory.CreateDirectory(_saveRoot); }
             catch { _saveRoot = Path.Combine(_appDir, "收集箱"); Directory.CreateDirectory(_saveRoot); }
@@ -2641,7 +2966,7 @@ namespace Pharm02Collector
 
         private void SaveConfig()
         {
-            Core.SaveJson(_configPath, new AppConfig { updateManifestUrl = _manifestUrl, saveRoot = _saveRoot, template = _template, activeGroup = _activeGroup.name });
+            Core.SaveJson(_configPath, new AppConfig { updateManifestUrl = _manifestUrl, saveRoot = _saveRoot, template = _template, activeGroup = _activeGroup.name, aiApiUrl = _aiApiUrl, aiApiKey = _aiApiKey, aiModel = _aiModel });
         }
 
         private void SaveGroups()
@@ -3644,7 +3969,12 @@ namespace Pharm02Collector
 
         private void ShowNoticeDialog()
         {
-            using (NoticeDialog dlg = new NoticeDialog(_bg, _text, _muted, Font, _activeGroup.name, _inSummary.Value, _subItems, _targetEmail, _extraAttachments))
+            Action<string, string, string> saveAi = delegate(string u, string k, string m)
+            {
+                _aiApiUrl = u; _aiApiKey = k; _aiModel = m;
+                SaveConfig();
+            };
+            using (NoticeDialog dlg = new NoticeDialog(_bg, _text, _muted, Font, _activeGroup.name, _inSummary.Value, _subItems, _targetEmail, _extraAttachments, _aiApiUrl, _aiApiKey, _aiModel, saveAi))
             {
                 bool wasPaused = _paused;
                 _paused = true;
@@ -3742,9 +4072,12 @@ namespace Pharm02Collector
         private readonly OcrCanvas _imgCanvas;
         private readonly Label _lblLeftTitle, _lblZoom, _lblOcr;
         private readonly Label[] _fieldLabels;
-        private readonly AppleButton _btnZoomOut, _btnZoomIn, _btnFit, _btnPick, _btnPaste, _btnClear, _btnApply;
+        private readonly AppleButton _btnZoomOut, _btnZoomIn, _btnFit, _btnPick, _btnPaste, _btnAi, _btnAiCfg, _btnClear, _btnApply;
         private readonly TextBox _tbRaw;
         private readonly AppleInput _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt;
+        private readonly Action<string, string, string> _onSaveAiConfig;
+        private string _aiUrl, _aiKey, _aiModel, _currentImagePath = "";
+        private bool _currentImageTemp = false, _suppressParse = false;
         private Bitmap _previewImg;
         private float _zoom = 1.0f, _panX = 0f, _panY = 0f;
         private bool _dragging = false, _hasFit = false;
@@ -3760,14 +4093,16 @@ namespace Pharm02Collector
         public string RawText { get { return _tbRaw.Text ?? ""; } }
         public List<string> Attachments { get; private set; }
 
-        public NoticeDialog(Color bg, Color text, Color muted, Font font, string groupName, string initialSummary, List<string> initialSubs, string initialEmail, List<string> initialAtts)
+        public NoticeDialog(Color bg, Color text, Color muted, Font font, string groupName, string initialSummary, List<string> initialSubs, string initialEmail, List<string> initialAtts, string aiUrl, string aiKey, string aiModel, Action<string, string, string> onSaveAiConfig)
         {
             _bg = bg; _text = text; _muted = muted; _groupName = groupName;
+            _aiUrl = aiUrl ?? ""; _aiKey = aiKey ?? ""; _aiModel = aiModel ?? "";
+            _onSaveAiConfig = onSaveAiConfig;
             Attachments = new List<string>(initialAtts ?? new List<string>());
 
             Text = "识别通知要求（可拉伸/最大化 · 左图右文对照）";
-            ClientSize = new System.Drawing.Size(1020, 680);
-            MinimumSize = new System.Drawing.Size(820, 580);
+            ClientSize = new System.Drawing.Size(1040, 680);
+            MinimumSize = new System.Drawing.Size(880, 580);
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true; MinimizeBox = true;
             StartPosition = FormStartPosition.CenterParent;
@@ -3817,14 +4152,18 @@ namespace Pharm02Collector
                 else FitImage();
             };
 
-            _btnPick = new AppleButton { Text = "选图片识别", Primary = true, CornerRadius = 8, Size = new System.Drawing.Size(120, 32), Font = new Font("Microsoft YaHei UI", 9f, System.Drawing.FontStyle.Bold) };
-            _btnPaste = new AppleButton { Text = "粘贴截图", Subtle = true, CornerRadius = 8, Size = new System.Drawing.Size(102, 32), Font = new Font("Microsoft YaHei UI", 9f, System.Drawing.FontStyle.Bold) };
-            _btnClear = new AppleButton { Text = "清空", Subtle = true, CornerRadius = 8, Size = new System.Drawing.Size(68, 32), Font = new Font("Microsoft YaHei UI", 9f) };
+            _btnPick = new AppleButton { Text = "选图片识别", Primary = true, CornerRadius = 8, Size = new System.Drawing.Size(104, 32), Font = new Font("Microsoft YaHei UI", 8.8f, System.Drawing.FontStyle.Bold) };
+            _btnPaste = new AppleButton { Text = "粘贴截图", Subtle = true, CornerRadius = 8, Size = new System.Drawing.Size(86, 32), Font = new Font("Microsoft YaHei UI", 8.8f, System.Drawing.FontStyle.Bold) };
+            _btnAi = new AppleButton { Text = "AI 理解", Subtle = true, CornerRadius = 8, Size = new System.Drawing.Size(80, 32), Font = new Font("Microsoft YaHei UI", 8.8f, System.Drawing.FontStyle.Bold) };
+            _btnAiCfg = new AppleButton { Text = "AI 接口", Subtle = true, CornerRadius = 8, Size = new System.Drawing.Size(76, 32), Font = new Font("Microsoft YaHei UI", 8.8f) };
+            _btnClear = new AppleButton { Text = "清空", Subtle = true, CornerRadius = 8, Size = new System.Drawing.Size(56, 32), Font = new Font("Microsoft YaHei UI", 8.8f) };
             _btnPick.Click += delegate { PickImageAndOcr(); };
             _btnPaste.Click += delegate { if (!TryPasteImageFromClipboard()) { _lblOcr.ForeColor = Color.FromArgb(196, 62, 52); _lblOcr.Text = "剪贴板里没有图片（请先截图或复制图片）"; } };
+            _btnAi.Click += delegate { RunManualAi(); };
+            _btnAiCfg.Click += delegate { ShowAiConfigDialog(); };
             _btnClear.Click += delegate { ClearAll(); };
 
-            _lblOcr = new Label { Text = "支持拖入截图、选图或 Ctrl+V 粘贴截图（已启用2倍高清放大识别）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), AutoEllipsis = true };
+            _lblOcr = new Label { Text = HasAiConfig() ? "已启用 AI 接口（" + _aiModel + "），拖入/粘贴截图自动解析" : "支持拖入截图、选图或 Ctrl+V 粘贴截图（点「AI 接口」接入大模型）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), AutoEllipsis = true };
             _tbRaw = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, WordWrap = true, AllowDrop = true, Font = new Font("Microsoft YaHei UI", 9.5f) };
 
             string[] names = new string[] { "任务名称", "截止时间", "多材料子项", "命名格式", "压缩包名", "发给邮箱", "附件清单" };
@@ -3842,6 +4181,7 @@ namespace Pharm02Collector
 
             _tbRaw.TextChanged += delegate
             {
+                if (_suppressParse) return;
                 NoticeInfo info = Core.ParseNotice(_tbRaw.Text, _groupName);
                 if (!string.IsNullOrEmpty(info.taskName)) _inT.Value = info.taskName;
                 if (!string.IsNullOrEmpty(info.deadline)) _inD.Value = info.deadline;
@@ -3874,7 +4214,7 @@ namespace Pharm02Collector
             Controls.AddRange(new Control[]
             {
                 _lblLeftTitle, _btnZoomOut, _lblZoom, _btnZoomIn, _btnFit, _imgCanvas,
-                _btnPick, _btnPaste, _btnClear, _lblOcr, _tbRaw,
+                _btnPick, _btnPaste, _btnAi, _btnAiCfg, _btnClear, _lblOcr, _tbRaw,
                 _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt, _btnApply
             });
             foreach (Label lb in _fieldLabels) Controls.Add(lb);
@@ -3916,7 +4256,30 @@ namespace Pharm02Collector
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             if (_previewImg != null) { _previewImg.Dispose(); _previewImg = null; }
+            CleanupCurrentImage();
             base.OnFormClosed(e);
+        }
+
+        private bool HasAiConfig()
+        {
+            return !string.IsNullOrWhiteSpace(_aiUrl) && !string.IsNullOrWhiteSpace(_aiKey) && !string.IsNullOrWhiteSpace(_aiModel);
+        }
+
+        private void CleanupCurrentImage()
+        {
+            if (_currentImageTemp && !string.IsNullOrEmpty(_currentImagePath))
+            {
+                try { File.Delete(_currentImagePath); } catch { }
+            }
+            _currentImagePath = "";
+            _currentImageTemp = false;
+        }
+
+        private void SetCurrentImage(string path, bool isTemp)
+        {
+            CleanupCurrentImage();
+            _currentImagePath = path ?? "";
+            _currentImageTemp = isTemp;
         }
 
         private bool TryPasteImageFromClipboard()
@@ -3931,7 +4294,8 @@ namespace Pharm02Collector
                         string tmpPng = Path.Combine(Path.GetTempPath(), "pharm02_ocr_" + Guid.NewGuid().ToString("N") + ".png");
                         img.Save(tmpPng, ImageFormat.Png);
                         LoadPreviewFromImage(img);
-                        RunOcr(tmpPng, true);
+                        SetCurrentImage(tmpPng, true);
+                        RunAnalyze(tmpPng, "");
                         return true;
                     }
                 }
@@ -3960,7 +4324,8 @@ namespace Pharm02Collector
             if (ImgExts.Contains(ext))
             {
                 LoadPreviewFromFile(path);
-                RunOcr(path, false);
+                SetCurrentImage(path, false);
+                RunAnalyze(path, "");
             }
             else if (string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
             {
@@ -4014,47 +4379,177 @@ namespace Pharm02Collector
         private void ClearAll()
         {
             if (_previewImg != null) { _previewImg.Dispose(); _previewImg = null; }
+            CleanupCurrentImage();
             _imgCanvas.Cursor = Cursors.Hand;
             _imgCanvas.Invalidate();
             _lblZoom.Text = "100%";
-            _tbRaw.Text = "";
+            _suppressParse = true;
+            try { _tbRaw.Text = ""; } finally { _suppressParse = false; }
             _inT.Value = ""; _inD.Value = ""; _inSub.Value = ""; _inTpl.Value = ""; _inZ.Value = ""; _inEmail.Value = ""; _inAtt.Value = "";
             _lblOcr.ForeColor = _muted;
             _lblOcr.Text = "已清空，可直接拖入截图、选图或按 Ctrl+V 粘贴截图";
         }
 
-        private void RunOcr(string imgPath, bool deleteAfter)
+        private void SetBusy(bool busy)
         {
-            _btnPick.Enabled = false; _btnPaste.Enabled = false;
+            _btnPick.Enabled = !busy; _btnPaste.Enabled = !busy; _btnAi.Enabled = !busy; _btnAiCfg.Enabled = !busy;
+        }
+
+        private void ApplyParsedFields(NoticeInfo info, string rawDisplay)
+        {
+            _suppressParse = true;
+            try
+            {
+                _inT.Value = info != null ? (info.taskName ?? "") : "";
+                _inD.Value = info != null ? (info.deadline ?? "") : "";
+                _inSub.Value = info != null ? (info.subItemsText ?? "") : "";
+                _inTpl.Value = info != null ? (info.template ?? "") : "";
+                _inZ.Value = info != null ? (info.zipName ?? "") : "";
+                _inEmail.Value = info != null ? (info.email ?? "") : "";
+                List<string> atts = new List<string>();
+                if (info != null && !string.IsNullOrEmpty(info.attachmentsText))
+                {
+                    foreach (string ln in info.attachmentsText.Split('\n'))
+                        if (!string.IsNullOrWhiteSpace(ln)) atts.Add(ln.Trim());
+                }
+                _inAtt.Value = string.Join("、", atts.ToArray());
+                _tbRaw.Text = NormalizeWinLines(rawDisplay);
+            }
+            finally { _suppressParse = false; }
+        }
+
+        private void RunManualAi()
+        {
+            if (!HasAiConfig())
+            {
+                if (!ShowAiConfigDialog() || !HasAiConfig()) return;
+            }
+            if (!string.IsNullOrEmpty(_currentImagePath) && File.Exists(_currentImagePath))
+                RunAnalyze(_currentImagePath, _tbRaw.Text);
+            else if (!string.IsNullOrWhiteSpace(_tbRaw.Text))
+                RunAnalyze("", _tbRaw.Text);
+            else
+            {
+                _lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                _lblOcr.Text = "请先选图、粘贴截图或输入通知文字";
+            }
+        }
+
+        private void RunAnalyze(string imgPath, string rawText)
+        {
+            bool useAi = HasAiConfig();
+            bool hasImg = !string.IsNullOrWhiteSpace(imgPath) && File.Exists(imgPath);
+            string url = _aiUrl, key = _aiKey, model = _aiModel, grp = _groupName;
+            SetBusy(true);
             _lblOcr.ForeColor = _muted;
-            _lblOcr.Text = "正在 2 倍高清放大并离线识别文字…";
+            _lblOcr.Text = useAi
+                ? ("正在调用 AI 深度理解" + (hasImg ? "截图" : "文字") + "（" + model + "）…")
+                : "正在 2 倍高清放大并离线识别文字…";
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string err;
-                string txt = Core.OcrImageFile(imgPath, out err);
-                if (deleteAfter) { try { File.Delete(imgPath); } catch { } }
+                NoticeInfo aiInfo = null;
+                string aiClean = "", aiMode = "", aiErr = "";
+                if (useAi)
+                    aiInfo = Core.AnalyzeNoticeWithAi(url, key, model, grp, hasImg ? imgPath : "", rawText, out aiClean, out aiMode, out aiErr);
+
+                string fallbackTxt = "", ocrErr = "";
+                if (aiInfo == null)
+                {
+                    if (hasImg) fallbackTxt = Core.OcrImageFile(imgPath, out ocrErr);
+                    else fallbackTxt = (rawText ?? "").Trim();
+                }
+
                 if (IsDisposed || !IsHandleCreated) return;
                 try
                 {
                     BeginInvoke((MethodInvoker)delegate
                     {
                         if (IsDisposed) return;
-                        _btnPick.Enabled = true; _btnPaste.Enabled = true;
-                        if (!string.IsNullOrEmpty(err))
+                        SetBusy(false);
+                        if (aiInfo != null)
                         {
-                            _lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
-                            _lblOcr.Text = err;
+                            ApplyParsedFields(aiInfo, aiClean.Length > 0 ? aiClean : rawText);
+                            int attCnt = string.IsNullOrWhiteSpace(_inAtt.Value) ? 0 : _inAtt.Value.Split('、').Length;
+                            _lblOcr.ForeColor = Color.FromArgb(30, 126, 52);
+                            _lblOcr.Text = "AI 识别完成（" + aiMode + " · " + model + "）" + (attCnt > 0 ? " · " + attCnt + " 个附件" : "");
                             return;
                         }
-                        _inT.Value = ""; _inD.Value = ""; _inSub.Value = ""; _inTpl.Value = ""; _inZ.Value = ""; _inEmail.Value = ""; _inAtt.Value = "";
-                        _tbRaw.Text = NormalizeWinLines(txt);
-                        int attCnt = string.IsNullOrWhiteSpace(_inAtt.Value) ? 0 : _inAtt.Value.Split('、').Length;
-                        _lblOcr.ForeColor = Color.FromArgb(30, 126, 52);
-                        _lblOcr.Text = "识别完成（已自动过滤状态栏/工具栏）" + (attCnt > 0 ? " · 识别到 " + attCnt + " 个附件" : "");
+                        if (!string.IsNullOrEmpty(ocrErr))
+                        {
+                            _lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                            _lblOcr.Text = useAi ? ("AI 失败（" + aiErr + "），离线识别也失败：" + ocrErr) : ocrErr;
+                            return;
+                        }
+                        ApplyParsedFields(Core.ParseNotice(fallbackTxt, _groupName), fallbackTxt);
+                        int fAttCnt = string.IsNullOrWhiteSpace(_inAtt.Value) ? 0 : _inAtt.Value.Split('、').Length;
+                        if (useAi)
+                        {
+                            _lblOcr.ForeColor = Color.FromArgb(186, 118, 0);
+                            _lblOcr.Text = "AI 失败（" + aiErr + "），已自动降级为本地离线识别";
+                        }
+                        else
+                        {
+                            _lblOcr.ForeColor = Color.FromArgb(30, 126, 52);
+                            _lblOcr.Text = "离线识别完成" + (fAttCnt > 0 ? " · " + fAttCnt + " 个附件" : "") + "（点「AI 接口」可接入大模型深度理解）";
+                        }
                     });
                 }
                 catch { }
             });
+        }
+
+        private bool ShowAiConfigDialog()
+        {
+            Form cfg = new Form { Text = "配置 AI 接口（OpenAI 兼容 · 仅存本机）", ClientSize = new System.Drawing.Size(520, 260), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            cfg.HandleCreated += delegate { Native.BlendTitleBar(cfg.Handle, _bg); };
+            int lblW = 112, xIn = 136, inW = 364;
+            cfg.Controls.Add(new Label { Text = "接口地址", ForeColor = _muted, Location = new System.Drawing.Point(20, 22), Size = new System.Drawing.Size(lblW, 28), TextAlign = ContentAlignment.MiddleLeft });
+            TextBox tbUrl = new TextBox { Text = _aiUrl, Location = new System.Drawing.Point(xIn, 24), Size = new System.Drawing.Size(inW, 26) };
+            cfg.Controls.Add(new Label { Text = "API Key", ForeColor = _muted, Location = new System.Drawing.Point(20, 62), Size = new System.Drawing.Size(lblW, 28), TextAlign = ContentAlignment.MiddleLeft });
+            TextBox tbKey = new TextBox { Text = _aiKey, UseSystemPasswordChar = true, Location = new System.Drawing.Point(xIn, 64), Size = new System.Drawing.Size(inW, 26) };
+            cfg.Controls.Add(new Label { Text = "模型名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 102), Size = new System.Drawing.Size(lblW, 28), TextAlign = ContentAlignment.MiddleLeft });
+            TextBox tbModel = new TextBox { Text = _aiModel, Location = new System.Drawing.Point(xIn, 104), Size = new System.Drawing.Size(inW, 26) };
+            Label hint = new Label { Text = "支持 DeepSeek / 硅基流动 / 通义千问 / OpenAI / 中转站（填 Base URL 即可，密钥只存本机 config.json）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.2f), Location = new System.Drawing.Point(20, 138), Size = new System.Drawing.Size(480, 34) };
+            Label stLbl = new Label { Text = "", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), Location = new System.Drawing.Point(20, 174), Size = new System.Drawing.Size(480, 22), AutoEllipsis = true };
+            AppleButton bTest = new AppleButton { Text = "测试连接", Subtle = true, CornerRadius = 8, Location = new System.Drawing.Point(20, 206), Size = new System.Drawing.Size(110, 34) };
+            AppleButton bClear = new AppleButton { Text = "清空配置", Subtle = true, CornerRadius = 8, Location = new System.Drawing.Point(140, 206), Size = new System.Drawing.Size(102, 34) };
+            AppleButton bSave = new AppleButton { Text = "保存", Primary = true, Pill = true, Location = new System.Drawing.Point(392, 206), Size = new System.Drawing.Size(108, 34) };
+            cfg.Controls.AddRange(new Control[] { tbUrl, tbKey, tbModel, hint, stLbl, bTest, bClear, bSave });
+
+            bTest.Click += delegate
+            {
+                string u = tbUrl.Text.Trim(), k = tbKey.Text.Trim(), m = tbModel.Text.Trim();
+                bTest.Enabled = false;
+                stLbl.ForeColor = _muted; stLbl.Text = "正在测试连接…";
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string msg;
+                    bool ok = Core.TestAiConnection(u, k, m, out msg);
+                    if (cfg.IsDisposed || !cfg.IsHandleCreated) return;
+                    try
+                    {
+                        cfg.BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (cfg.IsDisposed) return;
+                            bTest.Enabled = true;
+                            stLbl.ForeColor = ok ? Color.FromArgb(30, 126, 52) : Color.FromArgb(196, 62, 52);
+                            stLbl.Text = msg;
+                        });
+                    }
+                    catch { }
+                });
+            };
+            bClear.Click += delegate { tbUrl.Text = ""; tbKey.Text = ""; tbModel.Text = ""; stLbl.Text = "已清空（点「保存」生效）"; };
+            bSave.Click += delegate
+            {
+                _aiUrl = tbUrl.Text.Trim(); _aiKey = tbKey.Text.Trim(); _aiModel = tbModel.Text.Trim();
+                if (_onSaveAiConfig != null) _onSaveAiConfig(_aiUrl, _aiKey, _aiModel);
+                _lblOcr.ForeColor = _muted;
+                _lblOcr.Text = HasAiConfig() ? ("已启用 AI 接口（" + _aiModel + "），拖入/粘贴截图或点「AI 理解」") : "已清空 AI 接口，当前使用本地离线识别";
+                cfg.DialogResult = DialogResult.OK;
+                cfg.Close();
+            };
+            return cfg.ShowDialog(this) == DialogResult.OK;
         }
 
         private float ComputeFitZoom()
@@ -4134,8 +4629,10 @@ namespace Pharm02Collector
             if (_previewImg != null && !_hasFit) FitImage();
 
             _btnPick.Location = new System.Drawing.Point(rightX, pad);
-            _btnPaste.Location = new System.Drawing.Point(_btnPick.Right + 10, pad);
-            _btnClear.Location = new System.Drawing.Point(_btnPaste.Right + 10, pad);
+            _btnPaste.Location = new System.Drawing.Point(_btnPick.Right + 8, pad);
+            _btnAi.Location = new System.Drawing.Point(_btnPaste.Right + 8, pad);
+            _btnAiCfg.Location = new System.Drawing.Point(_btnAi.Right + 8, pad);
+            _btnClear.Location = new System.Drawing.Point(_btnAiCfg.Right + 8, pad);
             _lblOcr.SetBounds(rightX, pad + 40, rightW, 22);
 
             int rowH = 34, rowGap = 9;
@@ -4331,7 +4828,17 @@ namespace Pharm02Collector
                     if (Core.MatchSubItem(gSubs, "张少博-承诺书.docx", false) != "承诺书" || Core.MatchSubItem(gSubs, "张少博-视频.png", true) != "观看截图")
                         throw new Exception("generic MatchSubItem failed");
 
-                    File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 ocrParse=ok genericNotice=ok multiItem=ok fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
+                    // AI URL normalization & JSON parsing checks
+                    if (Core.NormalizeChatUrl("https://api.deepseek.com") != "https://api.deepseek.com/v1/chat/completions"
+                        || Core.NormalizeChatUrl("https://api.siliconflow.cn/v1/") != "https://api.siliconflow.cn/v1/chat/completions"
+                        || Core.NormalizeChatUrl("https://x.com/v1/chat/completions") != "https://x.com/v1/chat/completions")
+                        throw new Exception("NormalizeChatUrl failed");
+                    string aiClean;
+                    NoticeInfo aiNi = Core.ParseAiNoticeJson("```json\n{\"cleanText\":\"正文\",\"taskName\":\"实践作业\",\"deadline\":\"12月26号前\",\"subItems\":[\"实践2感想\",\"实践4感想\",\"实践4证明\"],\"template\":\"{学号}-{姓名}-{任务名}\",\"zipName\":\"XXX班实践作业\",\"email\":\"1732483335@qq.com\",\"attachments\":[\"XXX班实践作业.zip\",\"实践2方案.wps\"]}\n```", "药学02班", out aiClean);
+                    if (aiNi == null || aiClean != "正文" || aiNi.taskName != "实践作业" || aiNi.deadline != "12月26号前" || aiNi.subItemsText != "实践2感想、实践4感想、实践4证明" || aiNi.zipName != "药学02班实践作业" || aiNi.email != "1732483335@qq.com" || aiNi.attachmentsText == null || !aiNi.attachmentsText.Contains("药学02班实践作业.zip") || !aiNi.attachmentsText.Contains("实践2方案.wps"))
+                        throw new Exception("ParseAiNoticeJson failed");
+
+                    File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 aiApi=ok ocrParse=ok genericNotice=ok multiItem=ok fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
                     return 0;
                 }
                 finally { try { Directory.Delete(scratch, true); } catch { } }
