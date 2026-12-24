@@ -590,7 +590,9 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.9.0";
+        public const string APP_VERSION = "3.9.1";
+        public const string DEFAULT_AI_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+        public const string DEFAULT_AI_MODEL = "qwen-vl-plus";
         public const string CLASS_NAME = "药学02班";
         private static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" };
         private static readonly HashSet<string> DocExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".doc", ".wps", ".rtf" };
@@ -2292,9 +2294,9 @@ namespace Pharm02Collector
             _roster = _activeGroup.roster;
             _template = string.IsNullOrWhiteSpace(_activeGroup.template) ? defaultTpl : _activeGroup.template;
             _manifestUrl = cfg.updateManifestUrl ?? "";
-            _aiApiUrl = cfg.aiApiUrl ?? "";
-            _aiApiKey = cfg.aiApiKey ?? "";
-            _aiModel = cfg.aiModel ?? "";
+            _aiApiUrl = string.IsNullOrWhiteSpace(cfg.aiApiUrl) ? Core.DEFAULT_AI_URL : cfg.aiApiUrl;
+            _aiModel = string.IsNullOrWhiteSpace(cfg.aiModel) ? Core.DEFAULT_AI_MODEL : cfg.aiModel;
+            _aiApiKey = !string.IsNullOrWhiteSpace(cfg.aiApiKey) ? cfg.aiApiKey : (Environment.GetEnvironmentVariable("DASHSCOPE_API_KEY") ?? "");
             _saveRoot = string.IsNullOrWhiteSpace(cfg.saveRoot) ? Path.Combine(_appDir, "收集箱") : cfg.saveRoot;
             try { Directory.CreateDirectory(_saveRoot); }
             catch { _saveRoot = Path.Combine(_appDir, "收集箱"); Directory.CreateDirectory(_saveRoot); }
@@ -4504,12 +4506,12 @@ namespace Pharm02Collector
             cfg.HandleCreated += delegate { Native.BlendTitleBar(cfg.Handle, _bg); };
             int lblW = 112, xIn = 136, inW = 364;
             cfg.Controls.Add(new Label { Text = "接口地址", ForeColor = _muted, Location = new System.Drawing.Point(20, 22), Size = new System.Drawing.Size(lblW, 28), TextAlign = ContentAlignment.MiddleLeft });
-            TextBox tbUrl = new TextBox { Text = _aiUrl, Location = new System.Drawing.Point(xIn, 24), Size = new System.Drawing.Size(inW, 26) };
+            TextBox tbUrl = new TextBox { Text = string.IsNullOrWhiteSpace(_aiUrl) ? Core.DEFAULT_AI_URL : _aiUrl, Location = new System.Drawing.Point(xIn, 24), Size = new System.Drawing.Size(inW, 26) };
             cfg.Controls.Add(new Label { Text = "API Key", ForeColor = _muted, Location = new System.Drawing.Point(20, 62), Size = new System.Drawing.Size(lblW, 28), TextAlign = ContentAlignment.MiddleLeft });
             TextBox tbKey = new TextBox { Text = _aiKey, UseSystemPasswordChar = true, Location = new System.Drawing.Point(xIn, 64), Size = new System.Drawing.Size(inW, 26) };
             cfg.Controls.Add(new Label { Text = "模型名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 102), Size = new System.Drawing.Size(lblW, 28), TextAlign = ContentAlignment.MiddleLeft });
-            TextBox tbModel = new TextBox { Text = _aiModel, Location = new System.Drawing.Point(xIn, 104), Size = new System.Drawing.Size(inW, 26) };
-            Label hint = new Label { Text = "支持 DeepSeek / 硅基流动 / 通义千问 / OpenAI / 中转站（填 Base URL 即可，密钥只存本机 config.json）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.2f), Location = new System.Drawing.Point(20, 138), Size = new System.Drawing.Size(480, 34) };
+            TextBox tbModel = new TextBox { Text = string.IsNullOrWhiteSpace(_aiModel) ? Core.DEFAULT_AI_MODEL : _aiModel, Location = new System.Drawing.Point(xIn, 104), Size = new System.Drawing.Size(inW, 26) };
+            Label hint = new Label { Text = "已预填阿里云百炼/通义千问（qwen-vl-plus），只需粘贴 sk-... 密钥；密钥仅存本机 config.json，绝不上传 GitHub（也支持环境变量 DASHSCOPE_API_KEY）", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.0f), Location = new System.Drawing.Point(20, 136), Size = new System.Drawing.Size(480, 36) };
             Label stLbl = new Label { Text = "", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), Location = new System.Drawing.Point(20, 174), Size = new System.Drawing.Size(480, 22), AutoEllipsis = true };
             AppleButton bTest = new AppleButton { Text = "测试连接", Subtle = true, CornerRadius = 8, Location = new System.Drawing.Point(20, 206), Size = new System.Drawing.Size(110, 34) };
             AppleButton bClear = new AppleButton { Text = "清空配置", Subtle = true, CornerRadius = 8, Location = new System.Drawing.Point(140, 206), Size = new System.Drawing.Size(102, 34) };
