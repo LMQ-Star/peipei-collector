@@ -1,5 +1,5 @@
 {
-  "version": "4.0.0",
+  "version": "4.1.0",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "v4.0.0 小白流程重构与动态 AI 规则引擎：顶栏改为 1.识别通知→任务→截止→打包ZIP 顺序，缩小顶部卡片让名单首屏直见，新增「补充要求/让AI修改」持续微调、每人独立子文件夹打包、指定格式自动提醒统一、自定义邮件主题、每任务可勾选待办清单与 _task_plan.json 持久化"
+  "notes": "多材料作业收取时直接按「学号-姓名」建文件夹合并存放；一次拖入某同学多个文件/压缩包自动合并归入TA文件夹；子项栏实时显示每份材料已交人数，点单项秒看谁交/没交，点同学看逐项勾叉并一键打开文件夹"
 }
