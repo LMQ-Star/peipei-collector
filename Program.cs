@@ -74,6 +74,27 @@ namespace Pharm02Collector
         public string email { get; set; }
         public string subItemsText { get; set; }
         public string attachmentsText { get; set; }
+        public string requiredFormat { get; set; }
+        public bool groupByStudentFolder { get; set; }
+        public string emailSubject { get; set; }
+        public string checklistText { get; set; }
+        public string specialNotes { get; set; }
+    }
+
+    public class TaskPlan
+    {
+        public string deadline { get; set; }
+        public string subItemsText { get; set; }
+        public string zipName { get; set; }
+        public string email { get; set; }
+        public string emailSubject { get; set; }
+        public string attachmentsText { get; set; }
+        public string requiredFormat { get; set; }
+        public bool groupByStudentFolder { get; set; }
+        public string checklistText { get; set; }
+        public string[] checkedItems { get; set; }
+        public string specialNotes { get; set; }
+        public string summary { get; set; }
     }
 
     public class FolderStatus
@@ -590,7 +611,7 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.9.4";
+        public const string APP_VERSION = "4.0.0";
         public const string DEFAULT_AI_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
         public const string DEFAULT_AI_MODEL = "deepseek-v4.1-flash-1214";
         public const string CLASS_NAME = "药学02班";
@@ -649,7 +670,7 @@ namespace Pharm02Collector
         {
             if (string.IsNullOrEmpty(fileName)) return true;
             string l = fileName.ToLowerInvariant();
-            return l == ".ds_store" || l == "thumbs.db" || l == "desktop.ini" || fileName.StartsWith("~$");
+            return l == ".ds_store" || l == "thumbs.db" || l == "desktop.ini" || l == "_task_plan.json" || fileName.StartsWith("~$");
         }
         public static bool IsImage(string path) { return ImageExts.Contains(Path.GetExtension(path ?? "")); }
 
@@ -1380,6 +1401,26 @@ namespace Pharm02Collector
             return list;
         }
 
+        public static string NormalizeTargetFormat(string raw)
+        {
+            string s = (raw ?? "").Trim().ToLowerInvariant();
+            if (s.Length == 0 || s == "自动" || s == "不限" || s == "auto") return "";
+            if (!s.StartsWith(".")) s = "." + s;
+            if (s == ".jpeg") s = ".jpg";
+            if (s == ".doc" || s == ".wps") s = ".docx";
+            if (s == ".pdf" || s == ".docx" || s == ".jpg" || s == ".png") return s;
+            return "";
+        }
+
+        private static bool DictBool(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return false;
+            if (v is bool) return (bool)v;
+            bool b;
+            return bool.TryParse(v.ToString().Trim(), out b) && b;
+        }
+
         public static NoticeInfo ParseAiNoticeJson(string content, string groupName, out string cleanText)
         {
             cleanText = "";
@@ -1400,6 +1441,11 @@ namespace Pharm02Collector
             string deadline = DictStr(d, "deadline");
             string template = DictStr(d, "template");
             string email = DictStr(d, "email");
+            string emailSubjectRaw = DictStr(d, "emailSubject");
+            string emailSubject = emailSubjectRaw.Length > 0 ? Regex.Replace(emailSubjectRaw, @"专业班级|班级|[Xx×某]{1,3}班", grp).Trim() : "";
+            string reqFmt = NormalizeTargetFormat(DictStr(d, "requiredFormat"));
+            bool bySubDir = DictBool(d, "groupByStudentFolder");
+            string specialNotes = DictStr(d, "specialNotes");
             string zipRaw = DictStr(d, "zipName");
             string zipName = zipRaw.Length > 0
                 ? Regex.Replace(Regex.Replace(StripQuotes(zipRaw), @"专业班级|班级|[Xx×某]{1,3}班", grp), @"\.(?:zip|rar|7z)$", "", RegexOptions.IgnoreCase).Trim()
@@ -1407,6 +1453,7 @@ namespace Pharm02Collector
             if (zipName.Length == 0 && taskName.Length > 0) zipName = grp + "-" + Sanitize(taskName);
 
             List<string> subs = DictStrList(d, "subItems");
+            List<string> checks = DictStrList(d, "checklist");
             List<string> attsRaw = DictStrList(d, "attachments");
             List<string> atts = new List<string>();
             foreach (string a in attsRaw)
@@ -1422,6 +1469,11 @@ namespace Pharm02Collector
                 template = template,
                 zipName = zipName,
                 email = email,
+                emailSubject = emailSubject,
+                requiredFormat = reqFmt,
+                groupByStudentFolder = bySubDir,
+                checklistText = string.Join("\n", checks.ToArray()),
+                specialNotes = specialNotes,
                 subItemsText = string.Join("、", subs.ToArray()),
                 attachmentsText = string.Join("\n", atts.ToArray()),
                 summary = flat.Length > 60 ? flat.Substring(0, 60) : flat
@@ -1546,7 +1598,7 @@ namespace Pharm02Collector
             string grp = string.IsNullOrWhiteSpace(groupName) ? CLASS_NAME : groupName.Trim();
             string sysPrompt =
                 "你是高校班级收作业通知解析助手，当前班级为「" + grp + "」。请理解通知截图或文字，忽略手机时间/信号/电量/编辑/阅读模式/工具栏等无关界面文字，只输出一个合法 JSON 对象（不要 markdown 代码块或额外解释），字段如下：\n" +
-                "{\"cleanText\":\"整理后的通知正文与文件列表\",\"taskName\":\"2-10字简洁任务名称（如实践作业、安全教育）\",\"deadline\":\"截止时间原话（如12月26号前），无则空字符串\",\"subItems\":[\"仅列出每位同学需各自上交的多份材料短名（如实践2感想、实践4感想、实践4证明），不要列班委工作步骤；若每人只交1份材料则留空数组[]\"],\"template\":\"仅限个人文件命名模板，必须使用{学号}{姓名}{任务名}{班级}占位符（严禁填.xlsx/.zip文件名），未明确要求时固定填{学号}-{姓名}-{任务名}\",\"zipName\":\"总压缩包名（不含.zip，把XXX班或班级替换为" + grp + "）\",\"email\":\"收件邮箱，无则空字符串\",\"attachments\":[\"最终要发出的所有文件名，把XXX班或班级替换为" + grp + "\"]}";
+                "{\"cleanText\":\"整理后的通知正文与文件列表\",\"taskName\":\"2-10字简洁任务名称（如实践作业、安全教育）\",\"deadline\":\"截止时间原话（如12月26号前），无则空字符串\",\"subItems\":[\"仅列出每位同学需各自上交的多份材料短名（如实践2感想、实践4感想、实践4证明），不要列班委工作步骤；若每人只交1份材料则留空数组[]\"],\"template\":\"仅限个人文件命名模板，必须使用{学号}{姓名}{任务名}{班级}占位符（严禁填.xlsx/.zip文件名），未明确要求时固定填{学号}-{姓名}-{任务名}\",\"zipName\":\"总压缩包名（不含.zip，把XXX班或班级替换为" + grp + "）\",\"email\":\"收件邮箱，无则空字符串\",\"emailSubject\":\"邮件主题要求（把XXX班替换为" + grp + "），无则空字符串\",\"attachments\":[\"最终要发出的所有文件名，把XXX班或班级替换为" + grp + "\"],\"requiredFormat\":\"若明确要求全班统一为某种文件格式，填.pdf/.docx/.jpg/.png之一，否则空字符串\",\"groupByStudentFolder\":false,\"checklist\":[\"除收集同学文件外班委还要自己完成的事，如学习PPT、写方案、填打分表等短句\"],\"specialNotes\":\"其他特殊要求的一句话提醒，无则空字符串\"}";
             Dictionary<string, object> sysMsg = new Dictionary<string, object>();
             sysMsg["role"] = "system"; sysMsg["content"] = sysPrompt;
 
@@ -1617,6 +1669,53 @@ namespace Pharm02Collector
                 error = "AI 返回 JSON 解析失败：" + ex.Message;
                 return null;
             }
+        }
+
+        public static NoticeInfo RefineNoticeWithAi(string apiUrl, string apiKey, string model, string groupName, NoticeInfo current, string currentCleanText, string extraInstruction, out string cleanText, out string error)
+        {
+            cleanText = currentCleanText ?? ""; error = "";
+            string grp = string.IsNullOrWhiteSpace(groupName) ? CLASS_NAME : groupName.Trim();
+            if (string.IsNullOrWhiteSpace(extraInstruction)) { error = "请输入要补充或修改的要求"; return null; }
+            string sysPrompt =
+                "你是高校班级收作业通知解析助手，当前班级为「" + grp + "」。请基于用户提供的【当前方案 JSON】和【补充/修改要求】，保留未涉及的字段，只按新要求修改或补充对应字段。只输出一个合法 JSON 对象（不要 markdown 代码块或解释），字段同：\n" +
+                "{\"cleanText\":\"\",\"taskName\":\"\",\"deadline\":\"\",\"subItems\":[],\"template\":\"\",\"zipName\":\"\",\"email\":\"\",\"emailSubject\":\"\",\"attachments\":[],\"requiredFormat\":\".pdf/.docx/.jpg/.png或空\",\"groupByStudentFolder\":false,\"checklist\":[],\"specialNotes\":\"\"}";
+            Dictionary<string, object> curMap = new Dictionary<string, object>();
+            curMap["cleanText"] = currentCleanText ?? "";
+            curMap["taskName"] = current != null ? (current.taskName ?? "") : "";
+            curMap["deadline"] = current != null ? (current.deadline ?? "") : "";
+            curMap["subItems"] = current != null ? ParseSubItems(current.subItemsText) : new List<string>();
+            curMap["template"] = current != null ? (current.template ?? "") : "{学号}-{姓名}-{任务名}";
+            curMap["zipName"] = current != null ? (current.zipName ?? "") : "";
+            curMap["email"] = current != null ? (current.email ?? "") : "";
+            curMap["emailSubject"] = current != null ? (current.emailSubject ?? "") : "";
+            curMap["attachments"] = (current != null && !string.IsNullOrEmpty(current.attachmentsText)) ? new List<string>(current.attachmentsText.Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)) : new List<string>();
+            curMap["requiredFormat"] = current != null ? (current.requiredFormat ?? "") : "";
+            curMap["groupByStudentFolder"] = current != null && current.groupByStudentFolder;
+            curMap["checklist"] = (current != null && !string.IsNullOrEmpty(current.checklistText)) ? new List<string>(current.checklistText.Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)) : new List<string>();
+            curMap["specialNotes"] = current != null ? (current.specialNotes ?? "") : "";
+
+            Dictionary<string, object> sysMsg = new Dictionary<string, object>();
+            sysMsg["role"] = "system"; sysMsg["content"] = sysPrompt;
+            Dictionary<string, object> userMsg = new Dictionary<string, object>();
+            userMsg["role"] = "user";
+            userMsg["content"] = "【当前方案 JSON】\n" + Json.Serialize(curMap) + "\n\n【补充/修改要求】\n" + extraInstruction.Trim();
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["model"] = model.Trim();
+            payload["messages"] = new object[] { sysMsg, userMsg };
+            payload["temperature"] = 0.1;
+            if (model.Trim().StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)) payload["reasoning_effort"] = "low";
+
+            int code;
+            string content = PostChatCompletion(apiUrl, apiKey, payload, 35000, out code, out error);
+            if (!string.IsNullOrEmpty(error)) return null;
+            try
+            {
+                NoticeInfo info = ParseAiNoticeJson(content, grp, out cleanText);
+                if (info == null) { error = "AI 返回格式异常，无法解析 JSON"; return null; }
+                if (string.IsNullOrEmpty(cleanText)) cleanText = currentCleanText ?? "";
+                return info;
+            }
+            catch (Exception ex) { error = "AI 返回 JSON 解析失败：" + ex.Message; return null; }
         }
 
         public static string MatchSubItem(List<string> subItems, string fileName, bool isImage)
@@ -1900,7 +1999,8 @@ namespace Pharm02Collector
             return csvPath;
         }
 
-        public static void BuildZip(string taskDir, string zipPath)
+        public static void BuildZip(string taskDir, string zipPath) { BuildZip(taskDir, zipPath, null, false); }
+        public static void BuildZip(string taskDir, string zipPath, List<Student> roster, bool groupByStudentFolder)
         {
             string parent = Path.GetDirectoryName(zipPath); if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
             if (File.Exists(zipPath)) File.Delete(zipPath);
@@ -1908,10 +2008,21 @@ namespace Pharm02Collector
             using (ZipArchive zip = ZipFile.Open(zipPath, ZipArchiveMode.Create, Encoding.UTF8))
                 foreach (string f in Directory.GetFiles(taskDir, "*", SearchOption.AllDirectories))
                 {
-                    if (IsJunk(Path.GetFileName(f))) continue;
+                    string fileName = Path.GetFileName(f);
+                    if (IsJunk(fileName)) continue;
                     string rel = f.Substring(prefixLen).Replace('\\', '/');
                     if (rel.StartsWith("_待确认/", StringComparison.OrdinalIgnoreCase) || string.Equals(rel, "_待确认", StringComparison.OrdinalIgnoreCase)) continue;
-                    zip.CreateEntryFromFile(f, rootFolder + "/" + rel, CompressionLevel.Optimal);
+                    string entryPath = rootFolder + "/" + rel;
+                    if (groupByStudentFolder && roster != null && !rel.Contains("/"))
+                    {
+                        Student stu = MatchStudent(roster, fileName);
+                        if (stu != null)
+                        {
+                            string stuFolder = Sanitize(string.IsNullOrEmpty(stu.id) ? stu.name : stu.id + "-" + stu.name);
+                            entryPath = rootFolder + "/" + stuFolder + "/" + fileName;
+                        }
+                    }
+                    zip.CreateEntryFromFile(f, entryPath, CompressionLevel.Optimal);
                 }
         }
 
@@ -2198,9 +2309,12 @@ namespace Pharm02Collector
         private GroupProfile _activeGroup;
         private List<Student> _roster;
         private string _saveRoot, _template, _manifestUrl, _aiApiUrl = "", _aiApiKey = "", _aiModel = "";
-        private string _deadline = "", _customZipName = "", _targetEmail = "", _activeSubItem = "", _activeView = "overview", _rosterFilter = "all";
+        private string _deadline = "", _customZipName = "", _targetEmail = "", _emailSubject = "", _requiredFormat = "", _specialNotes = "", _activeSubItem = "", _activeView = "overview", _rosterFilter = "all";
+        private bool _groupByStudentFolder = false, _loadingTaskPlan = false;
         private List<string> _subItems = new List<string>();
         private List<string> _extraAttachments = new List<string>();
+        private List<string> _checklistItems = new List<string>();
+        private HashSet<string> _checkedItems = new HashSet<string>(StringComparer.Ordinal);
         private readonly Panel _subItemBar;
         private string _selectedStudentId = "", _pendingFilePath = "", _latestImagePath = "", _lastSavedPath = "";
         private readonly HashSet<string> _selectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2229,10 +2343,10 @@ namespace Pharm02Collector
         private bool _draggingFiles = false;
         private readonly Label _lblWinTitle;
         private readonly AppleButton _btnWinPin, _btnWinMin, _btnWinMax, _btnWinClose;
-        private readonly AppleCard _heroCard, _ovFormatBanner, _galFormatBanner, _selBanner, _setCard1, _setCard2, _setCard3;
+        private readonly AppleCard _heroCard, _planCard, _ovFormatBanner, _galFormatBanner, _selBanner, _setCard1, _setCard2, _setCard3;
 
         // TopBar controls
-        private readonly Label _lblTaskTag, _lblSumTag;
+        private readonly Label _lblTaskTag, _lblTopHint;
         private readonly AppleInput _inTask, _inSummary;
         private readonly AppleButton _btnNotice, _btnZip;
 
@@ -2248,10 +2362,12 @@ namespace Pharm02Collector
         private readonly AppleProgress _progress;
         private readonly AppleButton _btnUndo, _btnOpenDir, _btnPendingQuick;
         private bool _hasUndo, _hasPendingQuick, _selHasFiles;
+        private readonly Label _planSummaryLbl;
+        private readonly AppleButton _btnPlanOpen;
         private readonly Label _ovFormatLbl;
         private readonly ComboBox _ovFormatCmb;
         private readonly AppleButton _ovFormatBtn;
-        private readonly AppleButton _btnImpFiles, _btnImpDir, _btnRemind, _btnCsv, _btnClearAllOv;
+        private readonly AppleButton _btnImpDir, _btnRemind, _btnCsv, _btnClearAllOv;
         private readonly AppleButton _fltMissing, _fltDone, _fltAll;
         private readonly Label _lblSel;
         private readonly AppleButton _btnSelAlias, _btnSelPick, _btnSelOpen, _btnSelDel, _btnSelCancel;
@@ -2375,12 +2491,12 @@ namespace Pharm02Collector
             _sidebar.Controls.Add(_navHistory); _sidebar.Controls.Add(_navSettings);
 
             Panel sideBottom = new Panel { Dock = DockStyle.Bottom, Height = 54, BackColor = _sideBg };
-            _btnListenPill = new AppleButton { Text = "● 自动监听中", Pill = true, Location = new System.Drawing.Point(16, 10), Size = new System.Drawing.Size(194, 34) };
+            _btnListenPill = new AppleButton { Text = "● 微信复制自动收图", Pill = true, Location = new System.Drawing.Point(16, 10), Size = new System.Drawing.Size(194, 34), Font = new Font("Microsoft YaHei UI", 8.8f) };
             _btnListenPill.Click += delegate
             {
                 _paused = !_paused;
-                _btnListenPill.Text = _paused ? "○ 已暂停监听" : "● 自动监听中";
-                _lblFeedback.Text = _paused ? "已暂停剪贴板自动存图" : "正在监听微信/QQ 复制的图片";
+                _btnListenPill.Text = _paused ? "○ 已暂停自动收图" : "● 微信复制自动收图";
+                _lblFeedback.Text = _paused ? "已暂停自动收图" : "在微信/QQ 复制图片会自动归档";
             };
             sideBottom.Controls.Add(_btnListenPill);
             _sidebar.Controls.Add(sideBottom);
@@ -2388,20 +2504,19 @@ namespace Pharm02Collector
             // ---- Right Workspace ----
             Panel workspace = new Panel { Dock = DockStyle.Fill, BackColor = _bg };
 
-            // Top Global Toolbar
+            // Top Global Toolbar (Natural 1 -> 2 -> 3 flow)
             _topBar = new Panel { Dock = DockStyle.Top, Height = 68, BackColor = _bg };
             _topBar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(228, 228, 232) });
+            _btnNotice = new AppleButton { Text = "1. 识别通知", Primary = true, CornerRadius = 10, Size = new System.Drawing.Size(114, 36), Font = new Font("Microsoft YaHei UI", 9.5f, System.Drawing.FontStyle.Bold) };
+            _btnNotice.Click += delegate { ShowNoticeDialog(); };
             _lblTaskTag = new Label { Text = "任务", ForeColor = _muted, AutoSize = true };
             _inTask = new AppleInput { Value = "心理测评", Height = 34 };
-            _inTask.ValueChanged += delegate { _customZipName = ""; _selectedFiles.Clear(); _selectedStudentId = ""; RefreshAll(""); };
-            _btnNotice = new AppleButton { Text = "识别通知", CornerRadius = 10, Size = new System.Drawing.Size(92, 34) };
-            _btnNotice.Click += delegate { ShowNoticeDialog(); };
-            _lblSumTag = new Label { Text = "备注", ForeColor = _muted, AutoSize = true };
-            _inSummary = new AppleInput { Height = 34 };
+            _inTask.ValueChanged += delegate { if (_loadingTaskPlan) return; _selectedFiles.Clear(); _selectedStudentId = ""; LoadTaskPlan(); RebuildSubItemBar(); RefreshAll(""); };
+            _lblTopHint = new Label { Text = "先点左侧识别老师要求，也可直接拖入文件", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.8f), AutoEllipsis = true, Height = 22 };
+            _inSummary = new AppleInput { Height = 34, Visible = false };
             _btnZip = new AppleButton { Text = "打包 ZIP", Primary = true, Pill = true, Size = new System.Drawing.Size(124, 38), Font = new Font("Microsoft YaHei UI", 10f, System.Drawing.FontStyle.Bold) };
             _btnZip.Click += delegate { ExportZip(); };
-            _topBar.Controls.Add(_lblTaskTag); _topBar.Controls.Add(_inTask); _topBar.Controls.Add(_btnNotice);
-            _topBar.Controls.Add(_lblSumTag); _topBar.Controls.Add(_inSummary); _topBar.Controls.Add(_btnZip);
+            _topBar.Controls.Add(_btnNotice); _topBar.Controls.Add(_lblTaskTag); _topBar.Controls.Add(_inTask); _topBar.Controls.Add(_lblTopHint); _topBar.Controls.Add(_btnZip);
             _topBar.SizeChanged += delegate { LayoutTopBar(); };
 
             _viewHost = new Panel { Dock = DockStyle.Fill, BackColor = _bg, Padding = new Padding(22, 16, 22, 16) };
@@ -2424,18 +2539,23 @@ namespace Pharm02Collector
             _heroCard.Controls.Add(_lblCount); _heroCard.Controls.Add(_progress); _heroCard.Controls.Add(_lblFeedback);
             _heroCard.SizeChanged += delegate { LayoutHeroCard(); };
 
+            _planCard = new AppleCard { Dock = DockStyle.Top, Height = 44, CornerRadius = 12, FillColor = Color.FromArgb(240, 246, 255), BorderColor = Color.FromArgb(196, 220, 255), Visible = false };
+            _planSummaryLbl = new Label { ForeColor = Color.FromArgb(0, 73, 153), BackColor = Color.FromArgb(240, 246, 255), Font = new Font("Microsoft YaHei UI", 9f, System.Drawing.FontStyle.Bold), Height = 22, AutoEllipsis = true };
+            _btnPlanOpen = new AppleButton { Text = "查看要求与待办", CornerRadius = 8, Size = new System.Drawing.Size(126, 28), Font = new Font("Microsoft YaHei UI", 8.5f, System.Drawing.FontStyle.Bold) };
+            _btnPlanOpen.Click += delegate { ShowChecklistDialog(); };
+            _planCard.Controls.Add(_planSummaryLbl); _planCard.Controls.Add(_btnPlanOpen);
+            _planCard.SizeChanged += delegate { LayoutPlanCard(); };
+
             _ovFormatBanner = BuildFormatBanner(out _ovFormatLbl, out _ovFormatCmb, out _ovFormatBtn);
 
-            _actionStrip = new Panel { Dock = DockStyle.Top, Height = 54, BackColor = _bg };
-            _btnImpFiles = new AppleButton { Text = "导入 / ZIP", CornerRadius = 9, Size = new System.Drawing.Size(96, 32) };
-            _btnImpFiles.Click += delegate { PickFilesAndImport(); };
-            _btnImpDir = new AppleButton { Text = "导入文件夹", CornerRadius = 9, Size = new System.Drawing.Size(92, 32) };
+            _actionStrip = new Panel { Dock = DockStyle.Top, Height = 50, BackColor = _bg };
+            _btnImpDir = new AppleButton { Text = "导入文件夹", CornerRadius = 9, Size = new System.Drawing.Size(96, 32) };
             _btnImpDir.Click += delegate { PickFolderAndImport(); };
-            _btnRemind = new AppleButton { Text = "复制催交", CornerRadius = 9, Size = new System.Drawing.Size(82, 32) };
+            _btnRemind = new AppleButton { Text = "复制催交", CornerRadius = 9, Size = new System.Drawing.Size(86, 32) };
             _btnRemind.Click += delegate { ShowMissingDialog(); };
-            _btnCsv = new AppleButton { Text = "导出 CSV", CornerRadius = 9, Size = new System.Drawing.Size(80, 32) };
+            _btnCsv = new AppleButton { Text = "导出核对表", CornerRadius = 9, Size = new System.Drawing.Size(98, 32) };
             _btnCsv.Click += delegate { ExportCsvAction(); };
-            _btnClearAllOv = new AppleButton { Text = "清空本次", Danger = true, CornerRadius = 9, Size = new System.Drawing.Size(80, 32) };
+            _btnClearAllOv = new AppleButton { Text = "清空本次", Danger = true, CornerRadius = 9, Size = new System.Drawing.Size(84, 32) };
             _btnClearAllOv.Click += delegate { ClearAllTaskFiles(); };
 
             _fltMissing = new AppleButton { Text = "未交", Pill = true, Size = new System.Drawing.Size(88, 30) };
@@ -2444,7 +2564,7 @@ namespace Pharm02Collector
             _fltMissing.Click += delegate { _rosterFilter = "missing"; RefreshAll(""); };
             _fltDone.Click    += delegate { _rosterFilter = "done"; RefreshAll(""); };
             _fltAll.Click     += delegate { _rosterFilter = "all"; RefreshAll(""); };
-            _actionStrip.Controls.Add(_btnImpFiles); _actionStrip.Controls.Add(_btnImpDir); _actionStrip.Controls.Add(_btnRemind);
+            _actionStrip.Controls.Add(_btnImpDir); _actionStrip.Controls.Add(_btnRemind);
             _actionStrip.Controls.Add(_btnCsv); _actionStrip.Controls.Add(_btnClearAllOv);
             _actionStrip.Controls.Add(_fltMissing); _actionStrip.Controls.Add(_fltDone); _actionStrip.Controls.Add(_fltAll);
             _actionStrip.SizeChanged += delegate { LayoutActionStrip(); };
@@ -2477,6 +2597,7 @@ namespace Pharm02Collector
             _viewOverview.Controls.Add(_subItemBar);
             _viewOverview.Controls.Add(_dropZone);
             _viewOverview.Controls.Add(_ovFormatBanner);
+            _viewOverview.Controls.Add(_planCard);
             _viewOverview.Controls.Add(_heroCard);
 
             // --- View 2: Gallery ---
@@ -2718,6 +2839,7 @@ namespace Pharm02Collector
             LayoutTitleBar(Math.Max(600, ClientSize.Width));
             LayoutTopBar(topW);
             LayoutHeroCard(hostW);
+            LayoutPlanCard(hostW);
             LayoutFormatBanner(_ovFormatBanner, _ovFormatLbl, _ovFormatCmb, _ovFormatBtn, hostW);
             LayoutActionStrip(hostW);
             LayoutSelBanner(hostW);
@@ -2784,37 +2906,44 @@ namespace Pharm02Collector
             if (w < 300) return;
             int pad = 22;
             _btnZip.Location = new System.Drawing.Point(w - pad - _btnZip.Width, 15);
-            _lblTaskTag.Location = new System.Drawing.Point(pad, 24);
+            _btnNotice.Location = new System.Drawing.Point(pad, 16);
+            _lblTaskTag.Location = new System.Drawing.Point(_btnNotice.Right + 14, 24);
             _inTask.Location = new System.Drawing.Point(_lblTaskTag.Right + 8, 17);
-            _inTask.Width = Math.Max(168, Math.Min(260, (int)(w * 0.22)));
-            _btnNotice.Location = new System.Drawing.Point(_inTask.Right + 10, 17);
-            _lblSumTag.Location = new System.Drawing.Point(_btnNotice.Right + 16, 24);
-            int sumLeft = _lblSumTag.Right + 8;
-            int sumW = Math.Max(80, _btnZip.Left - 16 - sumLeft);
-            _inSummary.Location = new System.Drawing.Point(sumLeft, 17);
-            _inSummary.Width = sumW;
+            _inTask.Width = Math.Max(160, Math.Min(250, (int)(w * 0.24)));
+            int hintLeft = _inTask.Right + 14;
+            _lblTopHint.Location = new System.Drawing.Point(hintLeft, 24);
+            _lblTopHint.Width = Math.Max(80, _btnZip.Left - 14 - hintLeft);
+        }
+
+        private void LayoutPlanCard() { LayoutPlanCard(_planCard.Visible && _planCard.ClientSize.Width >= 260 ? _planCard.ClientSize.Width : HostWidth()); }
+        private void LayoutPlanCard(int w)
+        {
+            if (w < 260) return;
+            _btnPlanOpen.Location = new System.Drawing.Point(w - 12 - _btnPlanOpen.Width, 8);
+            _planSummaryLbl.Location = new System.Drawing.Point(16, 12);
+            _planSummaryLbl.Width = Math.Max(80, _btnPlanOpen.Left - 12 - 16);
         }
 
         private void LayoutHeroCard() { LayoutHeroCard(_heroCard.Visible && _heroCard.ClientSize.Width >= 300 ? _heroCard.ClientSize.Width : HostWidth()); }
         private void LayoutHeroCard(int w)
         {
             if (w < 300) return;
-            int heroH = Math.Max(152, Math.Min(212, (int)(ClientSize.Height * 0.22)));
+            int heroH = Math.Max(118, Math.Min(146, (int)(ClientSize.Height * 0.16)));
             if (_heroCard.Height != heroH) _heroCard.Height = heroH;
-            int dzH = Math.Max(116, Math.Min(180, (int)(heroH * 0.86)));
+            int dzH = Math.Max(82, Math.Min(110, (int)(ClientSize.Height * 0.12)));
             if (_dropZone.Height != dzH) _dropZone.Height = dzH;
-            int thH = heroH - 28;
-            int thW = Math.Max(128, Math.Min(248, (int)(thH * 1.38)));
+            int thH = heroH - 22;
+            int thW = Math.Max(118, Math.Min(208, (int)(thH * 1.45)));
             _heroThumb.Size = new System.Drawing.Size(thW, thH);
-            _heroThumb.Location = new System.Drawing.Point(w - 18 - thW, 14);
-            int rightEdge = _heroThumb.Left - 20;
-            _lblCount.Location = new System.Drawing.Point(24, 18);
-            _lblCount.Width = Math.Max(120, rightEdge - 24);
-            _progress.Location = new System.Drawing.Point(26, (int)(heroH * 0.48));
-            _progress.Width = Math.Max(120, rightEdge - 26);
+            _heroThumb.Location = new System.Drawing.Point(w - 16 - thW, 11);
+            int rightEdge = _heroThumb.Left - 18;
+            _lblCount.Location = new System.Drawing.Point(22, 14);
+            _lblCount.Width = Math.Max(120, rightEdge - 22);
+            _progress.Location = new System.Drawing.Point(24, (int)(heroH * 0.49));
+            _progress.Width = Math.Max(120, rightEdge - 24);
 
             // Pack visible right buttons tightly using desired flags (WinForms .Visible getter is false before Show)
-            int btnY = heroH - 46;
+            int btnY = heroH - 42;
             int cursor = rightEdge;
             _btnOpenDir.Location = new System.Drawing.Point(cursor - _btnOpenDir.Width, btnY);
             cursor = _btnOpenDir.Left - 8;
@@ -2822,8 +2951,8 @@ namespace Pharm02Collector
             else _btnUndo.Location = new System.Drawing.Point(_btnOpenDir.Left, btnY);
             if (_hasPendingQuick) { _btnPendingQuick.Location = new System.Drawing.Point(cursor - _btnPendingQuick.Width, btnY); cursor = _btnPendingQuick.Left - 8; }
             else _btnPendingQuick.Location = new System.Drawing.Point(_btnOpenDir.Left, btnY);
-            _lblFeedback.Location = new System.Drawing.Point(26, heroH - 42);
-            _lblFeedback.Width = Math.Max(80, cursor - 4 - 26);
+            _lblFeedback.Location = new System.Drawing.Point(24, heroH - 38);
+            _lblFeedback.Width = Math.Max(80, cursor - 4 - 24);
         }
 
         private void LayoutFormatBanner(AppleCard banner, Label lbl, ComboBox cmb, AppleButton btn)
@@ -2844,12 +2973,12 @@ namespace Pharm02Collector
         {
             if (w < 400) return;
             int x = 0;
-            AppleButton[] lefts = new AppleButton[] { _btnImpFiles, _btnImpDir, _btnRemind, _btnCsv, _btnClearAllOv };
-            foreach (AppleButton b in lefts) { b.Location = new System.Drawing.Point(x, 11); x += b.Width + 8; }
+            AppleButton[] lefts = new AppleButton[] { _btnImpDir, _btnRemind, _btnCsv, _btnClearAllOv };
+            foreach (AppleButton b in lefts) { b.Location = new System.Drawing.Point(x, 9); x += b.Width + 8; }
 
-            _fltAll.Location = new System.Drawing.Point(w - _fltAll.Width, 12);
-            _fltDone.Location = new System.Drawing.Point(_fltAll.Left - 6 - _fltDone.Width, 12);
-            _fltMissing.Location = new System.Drawing.Point(_fltDone.Left - 6 - _fltMissing.Width, 12);
+            _fltAll.Location = new System.Drawing.Point(w - _fltAll.Width, 10);
+            _fltDone.Location = new System.Drawing.Point(_fltAll.Left - 6 - _fltDone.Width, 10);
+            _fltMissing.Location = new System.Drawing.Point(_fltDone.Left - 6 - _fltMissing.Width, 10);
         }
 
         private void LayoutSelBanner() { LayoutSelBanner(_selBanner.Visible && _selBanner.ClientSize.Width >= 300 ? _selBanner.ClientSize.Width : HostWidth()); }
@@ -2913,6 +3042,7 @@ namespace Pharm02Collector
                 issues.Add(string.Format("titleBar overlap: pin.R={0} > min.L={1}", _btnWinPin.Right, _btnWinMin.Left));
             CheckContainer(issues, "topBar", _topBar, topW);
             CheckContainer(issues, "heroCard", _heroCard, hostW);
+            CheckContainer(issues, "planCard", _planCard, hostW);
             CheckContainer(issues, "ovFormatBanner", _ovFormatBanner, hostW);
             CheckContainer(issues, "actionStrip", _actionStrip, hostW);
             CheckContainer(issues, "selBanner", _selBanner, hostW);
@@ -2922,9 +3052,9 @@ namespace Pharm02Collector
             CheckContainer(issues, "setCard1", _setCard1, setW);
             CheckContainer(issues, "setCard2", _setCard2, setW);
             CheckContainer(issues, "setCard3", _setCard3, setW);
-            if (_heroThumb.Width < 128)
+            if (_heroThumb.Width < 118)
                 issues.Add("heroThumb too small: W=" + _heroThumb.Width);
-            if (_dropZone.Height < 116)
+            if (_dropZone.Height < 82)
                 issues.Add("dropZone too small: H=" + _dropZone.Height);
             if (_hasPendingQuick && _lblFeedback.Right > _btnPendingQuick.Left)
                 issues.Add(string.Format("heroCard overlap: lblFeedback.R={0} > pendingQuick.L={1}", _lblFeedback.Right, _btnPendingQuick.Left));
@@ -3371,16 +3501,30 @@ namespace Pharm02Collector
             dlg.Controls.Add(pb); dlg.ShowDialog(this);
         }
 
-        private void UpdateFormatBanner(AppleCard banner, Label lbl, ComboBox cmb, AppleButton btn, FormatAnalysis fa)
+        private void UpdateFormatBanner(AppleCard banner, Label lbl, ComboBox cmb, AppleButton btn, FormatAnalysis fa, List<string> files)
         {
-            banner.Visible = fa.IsMixed;
-            if (!fa.IsMixed) return;
-            lbl.Text = "格式不统一：" + fa.Summary;
+            string req = Core.NormalizeTargetFormat(_requiredFormat);
+            int mismatch = 0;
+            if (req.Length > 0 && files != null)
+            {
+                foreach (string f in files)
+                {
+                    string ext = Core.NormalizeTargetFormat(Path.GetExtension(f));
+                    if (ext != req && !string.Equals(Path.GetExtension(f), req, StringComparison.OrdinalIgnoreCase)) mismatch++;
+                }
+            }
+            bool needReq = req.Length > 0 && mismatch > 0;
+            banner.Visible = fa.IsMixed || needReq;
+            if (!banner.Visible) return;
+            lbl.Text = needReq
+                ? ("老师要求统一为 " + req + "（当前有 " + mismatch + " 个文件需转换）")
+                : ("格式不统一：" + fa.Summary);
             string prev = cmb.SelectedItem != null ? cmb.SelectedItem.ToString() : "";
             cmb.Items.Clear();
             foreach (string opt in fa.TargetOptions) cmb.Items.Add(opt);
-            int idx = cmb.Items.IndexOf(prev);
-            cmb.SelectedIndex = idx >= 0 ? idx : Math.Max(0, cmb.Items.IndexOf(fa.RecommendedExt));
+            if (needReq && cmb.Items.IndexOf(req) < 0) cmb.Items.Insert(0, req);
+            int targetIdx = needReq ? cmb.Items.IndexOf(req) : cmb.Items.IndexOf(prev);
+            cmb.SelectedIndex = targetIdx >= 0 ? targetIdx : Math.Max(0, cmb.Items.IndexOf(fa.RecommendedExt));
             btn.Enabled = !_converting;
             btn.Text = _converting ? "转换中…" : "一键统一格式";
             LayoutFormatBanner(banner, lbl, cmb, btn);
@@ -3453,8 +3597,9 @@ namespace Pharm02Collector
             if (_hasPendingQuick) _btnPendingQuick.Text = "待确认 (" + st.PendingFiles.Count + ")";
             LayoutHeroCard();
 
-            UpdateFormatBanner(_ovFormatBanner, _ovFormatLbl, _ovFormatCmb, _ovFormatBtn, fa);
-            UpdateFormatBanner(_galFormatBanner, _galFormatLbl, _galFormatCmb, _galFormatBtn, fa);
+            UpdateFormatBanner(_ovFormatBanner, _ovFormatLbl, _ovFormatCmb, _ovFormatBtn, fa, st.Files);
+            UpdateFormatBanner(_galFormatBanner, _galFormatLbl, _galFormatCmb, _galFormatBtn, fa, st.Files);
+            UpdatePlanCardAndHint();
 
             // Live filter pill counts
             _fltMissing.Text = multi ? ("未齐 " + notComplete) : ("未交 " + st.Missing.Count);
@@ -3918,7 +4063,7 @@ namespace Pharm02Collector
             string zipPath = Path.Combine(_saveRoot, zipStem + ".zip");
             try
             {
-                Core.BuildZip(dir, zipPath);
+                Core.BuildZip(dir, zipPath, _roster, _groupByStudentFolder);
                 string cover = (!string.IsNullOrEmpty(_latestImagePath) && File.Exists(_latestImagePath)) ? _latestImagePath : "";
                 if (cover == "") foreach (string f in st.Files) if (Core.IsImage(f)) { cover = f; break; }
                 string thumbPath = cover != "" ? Core.MakeThumb(cover, Path.Combine(_thumbsDir, "export_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".jpg"), 140) : "";
@@ -3936,7 +4081,7 @@ namespace Pharm02Collector
         private void ShowEmailHelperDialog(string zipPath, FolderStatus st)
         {
             string tLabel = string.IsNullOrWhiteSpace(_inTask.Value) ? "本次资料" : _inTask.Value.Trim();
-            string subject = Core.Sanitize(_activeGroup.name) + "-" + tLabel;
+            string subject = string.IsNullOrWhiteSpace(_emailSubject) ? (Core.Sanitize(_activeGroup.name) + "-" + tLabel) : _emailSubject.Trim();
             List<string> fileLines = new List<string>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string zipName = Path.GetFileName(zipPath);
@@ -3972,6 +4117,120 @@ namespace Pharm02Collector
             dlg.ShowDialog(this);
         }
 
+        private string GetTaskPlanPath() { return Path.Combine(GetTaskDir(false), "_task_plan.json"); }
+
+        private void SaveTaskPlan()
+        {
+            try
+            {
+                string dir = GetTaskDir(true);
+                TaskPlan tp = new TaskPlan
+                {
+                    deadline = _deadline,
+                    subItemsText = string.Join("、", _subItems.ToArray()),
+                    zipName = _customZipName,
+                    email = _targetEmail,
+                    emailSubject = _emailSubject,
+                    attachmentsText = string.Join("\n", _extraAttachments.ToArray()),
+                    requiredFormat = _requiredFormat,
+                    groupByStudentFolder = _groupByStudentFolder,
+                    checklistText = string.Join("\n", _checklistItems.ToArray()),
+                    checkedItems = new List<string>(_checkedItems).ToArray(),
+                    specialNotes = _specialNotes,
+                    summary = _inSummary.Value ?? ""
+                };
+                Core.SaveJson(Path.Combine(dir, "_task_plan.json"), tp);
+            }
+            catch { }
+        }
+
+        private void LoadTaskPlan()
+        {
+            _deadline = ""; _customZipName = ""; _targetEmail = ""; _emailSubject = ""; _requiredFormat = ""; _specialNotes = "";
+            _groupByStudentFolder = false; _activeSubItem = "";
+            _subItems.Clear(); _extraAttachments.Clear(); _checklistItems.Clear(); _checkedItems.Clear();
+            string path = GetTaskPlanPath();
+            if (!File.Exists(path)) return;
+            TaskPlan tp = Core.LoadJson<TaskPlan>(path, null);
+            if (tp == null) return;
+            _deadline = tp.deadline ?? "";
+            _subItems = Core.ParseSubItems(tp.subItemsText);
+            _customZipName = tp.zipName ?? "";
+            _targetEmail = tp.email ?? "";
+            _emailSubject = tp.emailSubject ?? "";
+            _requiredFormat = Core.NormalizeTargetFormat(tp.requiredFormat);
+            _groupByStudentFolder = tp.groupByStudentFolder;
+            _specialNotes = tp.specialNotes ?? "";
+            if (!string.IsNullOrEmpty(tp.attachmentsText))
+                foreach (string ln in tp.attachmentsText.Split('\n')) if (!string.IsNullOrWhiteSpace(ln)) _extraAttachments.Add(ln.Trim());
+            if (!string.IsNullOrEmpty(tp.checklistText))
+                foreach (string ln in tp.checklistText.Split('\n')) if (!string.IsNullOrWhiteSpace(ln)) _checklistItems.Add(ln.Trim());
+            if (tp.checkedItems != null)
+                foreach (string ci in tp.checkedItems) if (!string.IsNullOrWhiteSpace(ci)) _checkedItems.Add(ci.Trim());
+            if (!string.IsNullOrWhiteSpace(tp.summary)) _inSummary.Value = tp.summary;
+        }
+
+        private void UpdatePlanCardAndHint()
+        {
+            if (_lblTopHint != null)
+            {
+                if (!string.IsNullOrWhiteSpace(_deadline)) _lblTopHint.Text = "截止：" + _deadline;
+                else if (_subItems.Count > 0) _lblTopHint.Text = "多材料：" + _subItems.Count + " 项";
+                else _lblTopHint.Text = "先点左侧识别老师要求，或直接拖入文件";
+            }
+            if (_planCard == null) return;
+            List<string> tags = new List<string>();
+            if (!string.IsNullOrEmpty(_requiredFormat)) tags.Add("格式要求：" + _requiredFormat);
+            if (_groupByStudentFolder) tags.Add("每人独立子文件夹打包");
+            if (_checklistItems.Count > 0)
+            {
+                int done = 0;
+                foreach (string it in _checklistItems) if (_checkedItems.Contains(it)) done++;
+                tags.Add("班委待办 " + done + "/" + _checklistItems.Count);
+            }
+            if (!string.IsNullOrWhiteSpace(_specialNotes)) tags.Add(_specialNotes.Trim());
+            _planCard.Visible = tags.Count > 0;
+            if (_planCard.Visible)
+            {
+                _planSummaryLbl.Text = string.Join("  ·  ", tags.ToArray());
+                LayoutPlanCard();
+            }
+        }
+
+        private void ShowChecklistDialog()
+        {
+            Form dlg = new Form { Text = "本次老师要求与班委待办", ClientSize = new System.Drawing.Size(520, 420), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
+            int y = 16;
+            if (!string.IsNullOrWhiteSpace(_specialNotes))
+            {
+                Label note = new Label { Text = "特别提醒：" + _specialNotes, ForeColor = Color.FromArgb(178, 80, 0), Location = new System.Drawing.Point(20, y), Size = new System.Drawing.Size(480, 34), AutoEllipsis = true };
+                dlg.Controls.Add(note); y += 36;
+            }
+            CheckBox chkSub = new CheckBox { Text = "打包时按每人建独立子文件夹（学号-姓名/）", Checked = _groupByStudentFolder, Location = new System.Drawing.Point(20, y), Size = new System.Drawing.Size(480, 26) };
+            dlg.Controls.Add(chkSub); y += 34;
+
+            CheckedListBox clb = new CheckedListBox { CheckOnClick = true, Location = new System.Drawing.Point(20, y), Size = new System.Drawing.Size(480, 270 - y + 66), Font = new Font("Microsoft YaHei UI", 9.5f) };
+            foreach (string it in _checklistItems)
+                clb.Items.Add(it, _checkedItems.Contains(it));
+            dlg.Controls.Add(clb);
+
+            AppleButton bEdit = new AppleButton { Text = "让 AI 继续补充/修改", CornerRadius = 10, Location = new System.Drawing.Point(20, 362), Size = new System.Drawing.Size(172, 36) };
+            AppleButton bSave = new AppleButton { Text = "保存并关闭", Primary = true, Pill = true, Location = new System.Drawing.Point(368, 362), Size = new System.Drawing.Size(132, 36) };
+            Action saveState = delegate
+            {
+                _groupByStudentFolder = chkSub.Checked;
+                _checkedItems.Clear();
+                foreach (object obj in clb.CheckedItems) _checkedItems.Add(obj.ToString());
+                SaveTaskPlan();
+                UpdatePlanCardAndHint();
+            };
+            bEdit.Click += delegate { saveState(); dlg.Close(); ShowNoticeDialog(); };
+            bSave.Click += delegate { saveState(); dlg.Close(); };
+            dlg.Controls.Add(bEdit); dlg.Controls.Add(bSave);
+            dlg.ShowDialog(this);
+        }
+
         private void ShowNoticeDialog()
         {
             Action<string, string, string> saveAi = delegate(string u, string k, string m)
@@ -3979,7 +4238,23 @@ namespace Pharm02Collector
                 _aiApiUrl = u; _aiApiKey = k; _aiModel = m;
                 SaveConfig();
             };
-            using (NoticeDialog dlg = new NoticeDialog(_bg, _text, _muted, Font, _activeGroup.name, _inSummary.Value, _subItems, _targetEmail, _extraAttachments, _aiApiUrl, _aiApiKey, _aiModel, saveAi))
+            NoticeInfo cur = new NoticeInfo
+            {
+                taskName = _inTask.Value,
+                deadline = _deadline,
+                subItemsText = string.Join("、", _subItems.ToArray()),
+                template = _template,
+                zipName = _customZipName,
+                email = _targetEmail,
+                emailSubject = _emailSubject,
+                attachmentsText = string.Join("\n", _extraAttachments.ToArray()),
+                requiredFormat = _requiredFormat,
+                groupByStudentFolder = _groupByStudentFolder,
+                checklistText = string.Join("\n", _checklistItems.ToArray()),
+                specialNotes = _specialNotes,
+                summary = _inSummary.Value
+            };
+            using (NoticeDialog dlg = new NoticeDialog(_bg, _text, _muted, Font, _activeGroup.name, cur, _aiApiUrl, _aiApiKey, _aiModel, saveAi))
             {
                 bool wasPaused = _paused;
                 _paused = true;
@@ -3990,21 +4265,29 @@ namespace Pharm02Collector
                 finally { _paused = wasPaused; }
 
                 string oldTpl = _template;
-                if (!string.IsNullOrWhiteSpace(dlg.TaskName)) _inTask.Value = dlg.TaskName;
-                if (!string.IsNullOrWhiteSpace(dlg.Deadline)) _deadline = dlg.Deadline;
+                _loadingTaskPlan = true;
+                try { if (!string.IsNullOrWhiteSpace(dlg.TaskName)) _inTask.Value = dlg.TaskName; }
+                finally { _loadingTaskPlan = false; }
+                _deadline = dlg.Deadline;
                 _subItems = Core.ParseSubItems(dlg.SubItemsText);
                 _activeSubItem = "";
                 _targetEmail = dlg.Email;
+                _emailSubject = dlg.EmailSubject;
                 _extraAttachments = new List<string>(dlg.Attachments);
+                _requiredFormat = Core.NormalizeTargetFormat(dlg.RequiredFormat);
+                _groupByStudentFolder = dlg.GroupByStudentFolder;
+                _checklistItems = new List<string>(dlg.ChecklistItems);
+                _specialNotes = dlg.SpecialNotes;
                 if (!string.IsNullOrWhiteSpace(dlg.Template)) { _template = dlg.Template; _setTpl.Value = _template; SaveGroups(); SaveConfig(); }
-                if (!string.IsNullOrWhiteSpace(dlg.ZipName)) _customZipName = dlg.ZipName;
-                if (string.IsNullOrWhiteSpace(_inSummary.Value) && !string.IsNullOrWhiteSpace(dlg.RawText))
+                _customZipName = dlg.ZipName;
+                if (!string.IsNullOrWhiteSpace(dlg.RawText))
                 {
                     string flat = Regex.Replace(dlg.RawText.Trim(), @"\s+", " ");
                     _inSummary.Value = flat.Length > 60 ? flat.Substring(0, 60) : flat;
                 }
+                SaveTaskPlan();
                 RebuildSubItemBar();
-                RefreshAll(_subItems.Count > 0 ? "已启用多材料核对（" + _subItems.Count + " 项）" : "已套用通知要求");
+                RefreshAll(_subItems.Count > 0 ? "已启用多材料核对（" + _subItems.Count + " 项）" : "已套用本次任务要求");
                 MaybeOfferBatchRename(oldTpl, _template);
             }
         }
@@ -4077,11 +4360,14 @@ namespace Pharm02Collector
         private readonly OcrCanvas _imgCanvas;
         private readonly Label _lblLeftTitle, _lblZoom, _lblOcr;
         private readonly Label[] _fieldLabels;
-        private readonly AppleButton _btnZoomOut, _btnZoomIn, _btnFit, _btnPick, _btnPaste, _btnAi, _btnAiCfg, _btnClear, _btnApply;
+        private readonly AppleButton _btnZoomOut, _btnZoomIn, _btnFit, _btnPick, _btnPaste, _btnAi, _btnAiCfg, _btnClear, _btnRefine, _btnApply;
         private readonly TextBox _tbRaw;
-        private readonly AppleInput _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt;
+        private readonly AppleInput _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt, _inRefine;
+        private readonly CheckBox _chkSubFolder;
+        private readonly ComboBox _cmbReqFmt;
+        private readonly Label _lblRuleHint, _lblRefineTag;
         private readonly Action<string, string, string> _onSaveAiConfig;
-        private string _aiUrl, _aiKey, _aiModel, _currentImagePath = "";
+        private string _aiUrl, _aiKey, _aiModel, _currentImagePath = "", _emailSubject = "", _specialNotes = "";
         private bool _currentImageTemp = false, _suppressParse = false;
         private Bitmap _previewImg;
         private float _zoom = 1.0f, _panX = 0f, _panY = 0f;
@@ -4095,19 +4381,32 @@ namespace Pharm02Collector
         public string Template { get { return (_inTpl.Value ?? "").Trim(); } }
         public string ZipName { get { return (_inZ.Value ?? "").Trim(); } }
         public string Email { get { return (_inEmail.Value ?? "").Trim(); } }
+        public string EmailSubject { get { return _emailSubject; } }
+        public string SpecialNotes { get { return _specialNotes; } }
+        public string RequiredFormat { get { return _cmbReqFmt.SelectedItem != null ? Core.NormalizeTargetFormat(_cmbReqFmt.SelectedItem.ToString()) : ""; } }
+        public bool GroupByStudentFolder { get { return _chkSubFolder.Checked; } }
         public string RawText { get { return _tbRaw.Text ?? ""; } }
         public List<string> Attachments { get; private set; }
+        public List<string> ChecklistItems { get; private set; }
 
-        public NoticeDialog(Color bg, Color text, Color muted, Font font, string groupName, string initialSummary, List<string> initialSubs, string initialEmail, List<string> initialAtts, string aiUrl, string aiKey, string aiModel, Action<string, string, string> onSaveAiConfig)
+        public NoticeDialog(Color bg, Color text, Color muted, Font font, string groupName, NoticeInfo initial, string aiUrl, string aiKey, string aiModel, Action<string, string, string> onSaveAiConfig)
         {
             _bg = bg; _text = text; _muted = muted; _groupName = groupName;
             _aiUrl = aiUrl ?? ""; _aiKey = aiKey ?? ""; _aiModel = aiModel ?? "";
             _onSaveAiConfig = onSaveAiConfig;
-            Attachments = new List<string>(initialAtts ?? new List<string>());
+            _emailSubject = initial != null ? (initial.emailSubject ?? "") : "";
+            _specialNotes = initial != null ? (initial.specialNotes ?? "") : "";
+            Attachments = new List<string>();
+            if (initial != null && !string.IsNullOrEmpty(initial.attachmentsText))
+                foreach (string ln in initial.attachmentsText.Split('\n')) if (!string.IsNullOrWhiteSpace(ln)) Attachments.Add(ln.Trim());
+            ChecklistItems = new List<string>();
+            if (initial != null && !string.IsNullOrEmpty(initial.checklistText))
+                foreach (string ln in initial.checklistText.Split('\n')) if (!string.IsNullOrWhiteSpace(ln)) ChecklistItems.Add(ln.Trim());
+            string initialSummary = initial != null ? (initial.summary ?? "") : "";
 
-            Text = "识别通知要求（可拉伸/最大化 · 左图右文对照）";
-            ClientSize = new System.Drawing.Size(1040, 680);
-            MinimumSize = new System.Drawing.Size(880, 580);
+            Text = "识别通知要求（可拉伸/最大化 · 可持续让 AI 修改）";
+            ClientSize = new System.Drawing.Size(1060, 740);
+            MinimumSize = new System.Drawing.Size(900, 620);
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true; MinimizeBox = true;
             StartPosition = FormStartPosition.CenterParent;
@@ -4176,13 +4475,25 @@ namespace Pharm02Collector
             for (int i = 0; i < names.Length; i++)
                 _fieldLabels[i] = new Label { Text = names[i], ForeColor = _muted, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
 
-            _inT = new AppleInput();
-            _inD = new AppleInput();
-            _inSub = new AppleInput { Value = string.Join("、", (initialSubs ?? new List<string>()).ToArray()) };
-            _inTpl = new AppleInput();
-            _inZ = new AppleInput();
-            _inEmail = new AppleInput { Value = initialEmail ?? "" };
+            _inT = new AppleInput { Value = initial != null ? (initial.taskName ?? "") : "" };
+            _inD = new AppleInput { Value = initial != null ? (initial.deadline ?? "") : "" };
+            _inSub = new AppleInput { Value = initial != null ? (initial.subItemsText ?? "") : "" };
+            _inTpl = new AppleInput { Value = initial != null ? (initial.template ?? "") : "" };
+            _inZ = new AppleInput { Value = initial != null ? (initial.zipName ?? "") : "" };
+            _inEmail = new AppleInput { Value = initial != null ? (initial.email ?? "") : "" };
             _inAtt = new AppleInput { Value = string.Join("、", Attachments.ToArray()) };
+
+            _chkSubFolder = new CheckBox { Text = "每人独立子文件夹打包", Checked = initial != null && initial.groupByStudentFolder, ForeColor = _text, AutoSize = true };
+            _cmbReqFmt = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Size = new System.Drawing.Size(82, 26), Font = new Font("Microsoft YaHei UI", 8.8f) };
+            _cmbReqFmt.Items.AddRange(new object[] { "格式不限", ".pdf", ".docx", ".jpg", ".png" });
+            int fmtIdx = initial != null ? _cmbReqFmt.Items.IndexOf(Core.NormalizeTargetFormat(initial.requiredFormat)) : -1;
+            _cmbReqFmt.SelectedIndex = fmtIdx >= 0 ? fmtIdx : 0;
+            _lblRuleHint = new Label { Text = ChecklistItems.Count > 0 ? ("待办 " + ChecklistItems.Count + " 项") : "", ForeColor = Color.FromArgb(0, 113, 227), Font = new Font("Microsoft YaHei UI", 8.5f, System.Drawing.FontStyle.Bold), AutoSize = true };
+
+            _lblRefineTag = new Label { Text = "补充要求", ForeColor = _muted, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+            _inRefine = new AppleInput { Height = 34 };
+            _btnRefine = new AppleButton { Text = "让 AI 修改", CornerRadius = 9, Size = new System.Drawing.Size(102, 34), Font = new Font("Microsoft YaHei UI", 8.8f, System.Drawing.FontStyle.Bold) };
+            _btnRefine.Click += delegate { RunRefineAi(); };
 
             _tbRaw.TextChanged += delegate
             {
@@ -4220,7 +4531,8 @@ namespace Pharm02Collector
             {
                 _lblLeftTitle, _btnZoomOut, _lblZoom, _btnZoomIn, _btnFit, _imgCanvas,
                 _btnPick, _btnPaste, _btnAi, _btnAiCfg, _btnClear, _lblOcr, _tbRaw,
-                _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt, _btnApply
+                _inT, _inD, _inSub, _inTpl, _inZ, _inEmail, _inAtt,
+                _chkSubFolder, _cmbReqFmt, _lblRuleHint, _lblRefineTag, _inRefine, _btnRefine, _btnApply
             });
             foreach (Label lb in _fieldLabels) Controls.Add(lb);
 
@@ -4397,7 +4709,7 @@ namespace Pharm02Collector
 
         private void SetBusy(bool busy)
         {
-            _btnPick.Enabled = !busy; _btnPaste.Enabled = !busy; _btnAi.Enabled = !busy; _btnAiCfg.Enabled = !busy;
+            _btnPick.Enabled = !busy; _btnPaste.Enabled = !busy; _btnAi.Enabled = !busy; _btnAiCfg.Enabled = !busy; _btnRefine.Enabled = !busy;
         }
 
         private void ApplyParsedFields(NoticeInfo info, string rawDisplay)
@@ -4411,6 +4723,15 @@ namespace Pharm02Collector
                 _inTpl.Value = info != null ? (info.template ?? "") : "";
                 _inZ.Value = info != null ? (info.zipName ?? "") : "";
                 _inEmail.Value = info != null ? (info.email ?? "") : "";
+                _emailSubject = info != null ? (info.emailSubject ?? "") : "";
+                _specialNotes = info != null ? (info.specialNotes ?? "") : "";
+                _chkSubFolder.Checked = info != null && info.groupByStudentFolder;
+                int fi = info != null ? _cmbReqFmt.Items.IndexOf(Core.NormalizeTargetFormat(info.requiredFormat)) : -1;
+                _cmbReqFmt.SelectedIndex = fi >= 0 ? fi : 0;
+                ChecklistItems.Clear();
+                if (info != null && !string.IsNullOrEmpty(info.checklistText))
+                    foreach (string ln in info.checklistText.Split('\n')) if (!string.IsNullOrWhiteSpace(ln)) ChecklistItems.Add(ln.Trim());
+                _lblRuleHint.Text = ChecklistItems.Count > 0 ? ("待办 " + ChecklistItems.Count + " 项") : "";
                 List<string> atts = new List<string>();
                 if (info != null && !string.IsNullOrEmpty(info.attachmentsText))
                 {
@@ -4421,6 +4742,51 @@ namespace Pharm02Collector
                 _tbRaw.Text = NormalizeWinLines(rawDisplay);
             }
             finally { _suppressParse = false; }
+        }
+
+        private void RunRefineAi()
+        {
+            string extra = (_inRefine.Value ?? "").Trim();
+            if (extra.Length == 0) { _lblOcr.ForeColor = Color.FromArgb(196, 62, 52); _lblOcr.Text = "请先在「补充要求」里写上要怎么改（如：改成每人建一个文件夹、统一转PDF）"; return; }
+            if (!HasAiConfig()) { if (!ShowAiConfigDialog() || !HasAiConfig()) return; }
+            NoticeInfo cur = new NoticeInfo
+            {
+                taskName = _inT.Value, deadline = _inD.Value, subItemsText = _inSub.Value,
+                template = _inTpl.Value, zipName = _inZ.Value, email = _inEmail.Value,
+                emailSubject = _emailSubject,
+                attachmentsText = string.Join("\n", Regex.Split(_inAtt.Value ?? "", @"[、，,\r\n]+")),
+                requiredFormat = RequiredFormat, groupByStudentFolder = _chkSubFolder.Checked,
+                checklistText = string.Join("\n", ChecklistItems.ToArray()), specialNotes = _specialNotes
+            };
+            string curText = _tbRaw.Text, url = _aiUrl, key = _aiKey, model = _aiModel, grp = _groupName;
+            SetBusy(true);
+            _lblOcr.ForeColor = _muted;
+            _lblOcr.Text = "正在让 AI 按补充要求调整方案…";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string cleaned, err;
+                NoticeInfo updated = Core.RefineNoticeWithAi(url, key, model, grp, cur, curText, extra, out cleaned, out err);
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed) return;
+                        SetBusy(false);
+                        if (updated == null)
+                        {
+                            _lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                            _lblOcr.Text = "AI 修改失败：" + err;
+                            return;
+                        }
+                        ApplyParsedFields(updated, cleaned);
+                        _inRefine.Value = "";
+                        _lblOcr.ForeColor = Color.FromArgb(30, 126, 52);
+                        _lblOcr.Text = "已按补充要求更新方案，请确认后点「确认套用」";
+                    });
+                }
+                catch { }
+            });
         }
 
         private void RunManualAi()
@@ -4640,13 +5006,15 @@ namespace Pharm02Collector
             _btnClear.Location = new System.Drawing.Point(_btnAiCfg.Right + 8, pad);
             _lblOcr.SetBounds(rightX, pad + 40, rightW, 22);
 
-            int rowH = 34, rowGap = 9;
+            int rowH = 34, rowGap = 8;
             int fieldsCount = 7;
             int fieldsTotalH = fieldsCount * rowH + (fieldsCount - 1) * rowGap;
             int applyTop = ch - pad - _btnApply.Height;
-            int fieldsTop = applyTop - 14 - fieldsTotalH;
+            int refineTop = applyTop - 10 - 34;
+            int ruleTop = refineTop - 32;
+            int fieldsTop = ruleTop - 10 - fieldsTotalH;
             int tbTop = pad + 66;
-            int tbH = Math.Max(120, fieldsTop - 14 - tbTop);
+            int tbH = Math.Max(90, fieldsTop - 12 - tbTop);
             _tbRaw.SetBounds(rightX, tbTop, rightW, tbH);
 
             int lblW = 118;
@@ -4657,6 +5025,14 @@ namespace Pharm02Collector
                 _fieldLabels[i].SetBounds(rightX, y, lblW, rowH);
                 inputs[i].SetBounds(rightX + lblW + 6, y, Math.Max(120, rightW - lblW - 6), rowH);
             }
+            _chkSubFolder.Location = new System.Drawing.Point(rightX, ruleTop + 3);
+            _cmbReqFmt.Location = new System.Drawing.Point(rightX + _chkSubFolder.PreferredSize.Width + 16, ruleTop);
+            _lblRuleHint.Location = new System.Drawing.Point(_cmbReqFmt.Right + 12, ruleTop + 5);
+
+            _lblRefineTag.SetBounds(rightX, refineTop, lblW, 34);
+            _btnRefine.Location = new System.Drawing.Point(rightX + rightW - _btnRefine.Width, refineTop);
+            _inRefine.SetBounds(rightX + lblW + 6, refineTop, Math.Max(100, _btnRefine.Left - 8 - (rightX + lblW + 6)), 34);
+
             _btnApply.Location = new System.Drawing.Point(rightX + rightW - _btnApply.Width, applyTop);
         }
     }
@@ -4839,11 +5215,29 @@ namespace Pharm02Collector
                         || Core.NormalizeChatUrl("https://x.com/v1/chat/completions") != "https://x.com/v1/chat/completions")
                         throw new Exception("NormalizeChatUrl failed");
                     string aiClean;
-                    NoticeInfo aiNi = Core.ParseAiNoticeJson("```json\n{\"cleanText\":\"正文\",\"taskName\":\"实践作业\",\"deadline\":\"12月26号前\",\"subItems\":[\"实践2感想\",\"实践4感想\",\"实践4证明\"],\"template\":\"{学号}-{姓名}-{任务名}\",\"zipName\":\"XXX班实践作业\",\"email\":\"1732483335@qq.com\",\"attachments\":[\"XXX班实践作业.zip\",\"实践2方案.wps\"]}\n```", "药学02班", out aiClean);
-                    if (aiNi == null || aiClean != "正文" || aiNi.taskName != "实践作业" || aiNi.deadline != "12月26号前" || aiNi.subItemsText != "实践2感想、实践4感想、实践4证明" || aiNi.zipName != "药学02班实践作业" || aiNi.email != "1732483335@qq.com" || aiNi.attachmentsText == null || !aiNi.attachmentsText.Contains("药学02班实践作业.zip") || !aiNi.attachmentsText.Contains("实践2方案.wps"))
+                    NoticeInfo aiNi = Core.ParseAiNoticeJson("```json\n{\"cleanText\":\"正文\",\"taskName\":\"实践作业\",\"deadline\":\"12月26号前\",\"subItems\":[\"实践2感想\",\"实践4感想\",\"实践4证明\"],\"template\":\"{学号}-{姓名}-{任务名}\",\"zipName\":\"XXX班实践作业\",\"email\":\"1732483335@qq.com\",\"emailSubject\":\"XXX班材料\",\"requiredFormat\":\"pdf\",\"groupByStudentFolder\":true,\"checklist\":[\"学习PPT\",\"填打分表\"],\"specialNotes\":\"照片露脸\",\"attachments\":[\"XXX班实践作业.zip\",\"实践2方案.wps\"]}\n```", "药学02班", out aiClean);
+                    if (aiNi == null || aiClean != "正文" || aiNi.taskName != "实践作业" || aiNi.deadline != "12月26号前" || aiNi.subItemsText != "实践2感想、实践4感想、实践4证明" || aiNi.zipName != "药学02班实践作业" || aiNi.email != "1732483335@qq.com" || aiNi.emailSubject != "药学02班材料" || aiNi.requiredFormat != ".pdf" || !aiNi.groupByStudentFolder || aiNi.checklistText != "学习PPT\n填打分表" || aiNi.specialNotes != "照片露脸" || aiNi.attachmentsText == null || !aiNi.attachmentsText.Contains("药学02班实践作业.zip") || !aiNi.attachmentsText.Contains("实践2方案.wps"))
                         throw new Exception("ParseAiNoticeJson failed");
 
-                    File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 aiApi=ok ocrParse=ok genericNotice=ok multiItem=ok fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
+                    // Per-student subfolder zip & _task_plan.json exclusion check
+                    string subZipTask = Path.Combine(scratch, "子目录打包测试");
+                    Directory.CreateDirectory(subZipTask);
+                    File.WriteAllText(Path.Combine(subZipTask, "20264830222-黄沛玲-心得.docx"), "ok");
+                    File.WriteAllText(Path.Combine(subZipTask, "_task_plan.json"), "{}");
+                    string subZipOut = Path.Combine(scratch, "grouped.zip");
+                    Core.BuildZip(subZipTask, subZipOut, roster, true);
+                    using (ZipArchive za = ZipFile.OpenRead(subZipOut))
+                    {
+                        bool hasNested = false, hasPlan = false;
+                        foreach (ZipArchiveEntry ze in za.Entries)
+                        {
+                            if (ze.FullName == "grouped/20264830222-黄沛玲/20264830222-黄沛玲-心得.docx") hasNested = true;
+                            if (ze.FullName.Contains("_task_plan.json")) hasPlan = true;
+                        }
+                        if (!hasNested || hasPlan) throw new Exception("BuildZip groupByStudentFolder or _task_plan skip failed");
+                    }
+
+                    File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 dynamicRules=ok aiApi=ok ocrParse=ok genericNotice=ok multiItem=ok fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
                     return 0;
                 }
                 finally { try { Directory.Delete(scratch, true); } catch { } }

@@ -1,5 +1,5 @@
 {
-  "version": "3.9.4",
+  "version": "4.0.0",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "deepseek-v4.1-flash-1214 思考程度调整为低（reasoning_effort: low），识别更快更省额度，并放大连接测试 max_tokens 防止思考 token 占满"
+  "notes": "v4.0.0 小白流程重构与动态 AI 规则引擎：顶栏改为 1.识别通知→任务→截止→打包ZIP 顺序，缩小顶部卡片让名单首屏直见，新增「补充要求/让AI修改」持续微调、每人独立子文件夹打包、指定格式自动提醒统一、自定义邮件主题、每任务可勾选待办清单与 _task_plan.json 持久化"
 }
