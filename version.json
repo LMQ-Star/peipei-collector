@@ -1,5 +1,5 @@
 {
-  "version": "3.6.0",
+  "version": "3.7.0",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "支持心理实践作业多材料核对（实践2感想/实践4感想/实践4证明）、缺项橙标(1/3)、按子项导出打分表CSV、1732483335@qq.com邮件助手与一键模板"
+  "notes": "识别通知支持直接选图/拖入截图/Ctrl+V粘贴截图（Windows内置离线中文OCR），并升级为通用多材料与附件清单自动识别引擎，不再依赖固定作业模板"
 }

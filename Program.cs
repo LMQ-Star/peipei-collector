@@ -70,6 +70,7 @@ namespace Pharm02Collector
         public string summary { get; set; }
         public string email { get; set; }
         public string subItemsText { get; set; }
+        public string attachmentsText { get; set; }
     }
 
     public class FolderStatus
@@ -586,7 +587,7 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "3.6.0";
+        public const string APP_VERSION = "3.7.0";
         public const string CLASS_NAME = "药学02班";
         private static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" };
         private static readonly HashSet<string> DocExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".doc", ".wps", ".rtf" };
@@ -1110,40 +1111,231 @@ namespace Pharm02Collector
             return list;
         }
 
+        private static string NormalizeCnDigits(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            const string cn = "一二三四五六七八九";
+            string r = Regex.Replace(s, @"(?<=[实践第活动周组项次卷章课节])\s*([一二三四五六七八九])", delegate(Match m)
+            {
+                int idx = cn.IndexOf(m.Groups[1].Value[0]);
+                return idx >= 0 ? (idx + 1).ToString() : m.Value;
+            });
+            r = Regex.Replace(r, @"(?<=[实践第活动周组项次卷章课节])\s*十", "10");
+            return r;
+        }
+
+        public static string CleanOcrText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.Replace("\r\n", "\n").Replace("\r", "\n");
+            s = Regex.Replace(s, @"(?m)^([ \t]*\d+)[ \t]*．", "$1.");
+            s = Regex.Replace(s, @"(?<=[\u4e00-\u9fa5，。：；、（）《》「」．])[ \t\u00a0\u3000]+(?=[\u4e00-\u9fa5，。：；、（）《》「」．])", "");
+            s = Regex.Replace(s, @"(?<=[\u4e00-\u9fa5])[ \t\u00a0\u3000]+(?=\d)", "");
+            s = Regex.Replace(s, @"(?<=\d)[ \t\u00a0\u3000]+(?=[\u4e00-\u9fa5])", "");
+            s = Regex.Replace(s, @"(?i)\b([x])[ \t]+([x])[ \t]+([x])[ \t]*(?=班)", "$1$2$3");
+            s = Regex.Replace(s, @"(?i)\b([x])[ \t]+([x])[ \t]*(?=班)", "$1$2");
+            s = Regex.Replace(s, @"(?i)[ \t\u00a0\u3000]*[．\.][ \t\u00a0\u3000]*(zip|rar|7z|xlsx?|docx?|wps|pdf|pptx?|png|jpe?g)\b", ".$1");
+            s = Regex.Replace(s, @"([A-Za-z0-9._%+-]+@(?:qq|163|126|gmail|outlook|foxmail|sina|sohu))\s*[""“”'‘’\.。,，]?\s*(?:c?o?m|m)\b", "$1.com", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, @"([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+)\s*\.\s*([A-Za-z]{2,4})\b", "$1.$2");
+            List<string> lines = new List<string>();
+            foreach (string ln in s.Split('\n'))
+            {
+                string t = ln.Trim();
+                if (t.Length > 0) lines.Add(t);
+            }
+            return string.Join("\n", lines.ToArray());
+        }
+
+        public static string OcrImageFile(string imagePath, out string error)
+        {
+            error = "";
+            if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+            {
+                error = "图片文件不存在";
+                return "";
+            }
+            string ps =
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" +
+                "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n" +
+                "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]\n" +
+                "function Await($op, $t) { $m = $asTask.MakeGenericMethod($t); $k = $m.Invoke($null, @($op)); $k.Wait() | Out-Null; $k.Result }\n" +
+                "[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null\n" +
+                "[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null\n" +
+                "[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime] | Out-Null\n" +
+                "[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null\n" +
+                "$f = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:OCR_IMG_PATH)) ([Windows.Storage.StorageFile])\n" +
+                "$s = Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n" +
+                "$d = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder])\n" +
+                "$b = Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n" +
+                "$e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n" +
+                "if (-not $e) { $e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('zh-Hans-CN')) }\n" +
+                "if (-not $e) { throw 'NO_OCR_LANG' }\n" +
+                "$r = Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult])\n" +
+                "foreach ($ln in $r.Lines) { [Console]::WriteLine($ln.Text) }\n";
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(ps));
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -EncodedCommand " + encoded);
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                psi.EnvironmentVariables["OCR_IMG_PATH"] = Path.GetFullPath(imagePath);
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) { error = "无法启动系统识别组件"; return ""; }
+                    StringBuilder errBuf = new StringBuilder();
+                    Thread errReader = new Thread(delegate() { try { errBuf.Append(p.StandardError.ReadToEnd()); } catch { } });
+                    errReader.IsBackground = true;
+                    errReader.Start();
+                    string stdout = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit(20000))
+                    {
+                        try { p.Kill(); } catch { }
+                        error = "识别超时，请换张更清晰或尺寸更小的图片";
+                        return "";
+                    }
+                    errReader.Join(1000);
+                    if (p.ExitCode != 0)
+                    {
+                        string es = errBuf.ToString();
+                        error = es.Contains("NO_OCR_LANG")
+                            ? "系统未启用中文离线识别语言包"
+                            : "未能识别出文字（请确认图片清晰且系统已启用中文语言包）";
+                        return "";
+                    }
+                    string cleaned = CleanOcrText(stdout);
+                    if (cleaned.Length == 0)
+                    {
+                        error = "未能识别出文字（请确认图片清晰且系统已启用中文语言包）";
+                        return "";
+                    }
+                    return cleaned;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "识别失败：" + ex.Message;
+                return "";
+            }
+        }
+
         public static string MatchSubItem(List<string> subItems, string fileName, bool isImage)
         {
             if (subItems == null || subItems.Count == 0 || string.IsNullOrWhiteSpace(fileName)) return "";
-            string compact = Regex.Replace(fileName, @"\s+", "");
+            string compact = NormalizeCnDigits(Regex.Replace(fileName, @"\s+", ""));
             // Pass 1: direct sub-item name substring match
             foreach (string item in subItems)
             {
-                string ci = Regex.Replace(item, @"\s+", "");
+                string ci = NormalizeCnDigits(Regex.Replace(item, @"\s+", ""));
                 if (ci.Length > 0 && compact.IndexOf(ci, StringComparison.OrdinalIgnoreCase) >= 0) return item;
             }
-            // Pass 2: smart keyword heuristics for common practice assignment naming
-            bool has2 = compact.Contains("实践2") || compact.Contains("实践二") || compact.Contains("团辅");
-            bool has4 = compact.Contains("实践4") || compact.Contains("实践四");
-            bool hasProof = compact.Contains("证明") || compact.Contains("凭证") || compact.Contains("截图") || compact.Contains("打卡") || compact.Contains("照片");
-            bool hasReflect = compact.Contains("感想") || compact.Contains("心得") || compact.Contains("体会");
-            if (has2 && !hasProof)
+            // Pass 2: generic token-overlap scoring (digits + 2-char CJK bi-grams + generic synonyms)
+            string bestItem = "";
+            int bestScore = 0, bestCount = 0;
+            bool fileReflect = compact.Contains("感想") || compact.Contains("心得") || compact.Contains("体会");
+            bool fileProof = compact.Contains("证明") || compact.Contains("凭证") || compact.Contains("截图") || compact.Contains("打卡") || compact.Contains("照片");
+            foreach (string item in subItems)
             {
-                foreach (string item in subItems) if (item.Contains("2") || item.Contains("二")) return item;
+                string ci = NormalizeCnDigits(Regex.Replace(item, @"\s+", ""));
+                int score = 0;
+                MatchCollection nums = Regex.Matches(ci, @"\d+");
+                foreach (Match nm in nums)
+                {
+                    if (compact.Contains(nm.Value)) score += 3;
+                    else score -= 1;
+                }
+                HashSet<string> seenBigrams = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i + 1 < ci.Length; i++)
+                {
+                    char c1 = ci[i], c2 = ci[i + 1];
+                    if (c1 >= '\u4e00' && c1 <= '\u9fa5' && c2 >= '\u4e00' && c2 <= '\u9fa5')
+                    {
+                        string bg = ci.Substring(i, 2);
+                        if (seenBigrams.Add(bg) && compact.Contains(bg)) score += 2;
+                    }
+                }
+                if (fileReflect && (ci.Contains("感想") || ci.Contains("心得") || ci.Contains("体会"))) score += 2;
+                if (fileProof && (ci.Contains("证明") || ci.Contains("凭证") || ci.Contains("截图") || ci.Contains("打卡") || ci.Contains("照片"))) score += 2;
+                if (score > bestScore) { bestScore = score; bestItem = item; bestCount = 1; }
+                else if (score == bestScore && score > 0) bestCount++;
             }
-            if (hasProof || (isImage && !hasReflect))
+            if (bestScore >= 2 && bestCount == 1) return bestItem;
+            // Pass 3: unique fallback by image vs document type
+            string typePattern = isImage ? @"图|照|证明|凭证|打卡" : @"感想|心得|报告|方案|表|总结|承诺";
+            List<string> typeHits = new List<string>();
+            foreach (string item in subItems)
             {
-                foreach (string item in subItems) if (item.Contains("证明") || item.Contains("材料") || item.Contains("截图")) return item;
+                if (Regex.IsMatch(item, typePattern)) typeHits.Add(item);
             }
-            if (has4 && hasReflect)
+            if (typeHits.Count == 1) return typeHits[0];
+            return "";
+        }
+
+        private static string JoinWrappedNoticeLines(string cleaned)
+        {
+            if (string.IsNullOrEmpty(cleaned)) return "";
+            string[] lines = cleaned.Split('\n');
+            StringBuilder sb = new StringBuilder();
+            Regex fileExtRx = new Regex(@"\.(?:zip|rar|7z|xlsx?|docx?|wps|pdf|pptx?|png|jpe?g)\b", RegexOptions.IgnoreCase);
+            for (int i = 0; i < lines.Length; i++)
             {
-                foreach (string item in subItems) if ((item.Contains("4") || item.Contains("四")) && item.Contains("感想")) return item;
+                string cur = lines[i].Trim();
+                if (cur.Length == 0) continue;
+                if (sb.Length == 0) { sb.Append(cur); continue; }
+                string prev = lines[i - 1].Trim();
+                bool prevEnds = Regex.IsMatch(prev, @"[。！？；：:.]$") || fileExtRx.IsMatch(prev);
+                bool curStartsList = Regex.IsMatch(cur, @"^\d+[\.、\)）]") || fileExtRx.IsMatch(cur);
+                if (prevEnds || curStartsList)
+                {
+                    sb.Append('\n').Append(cur);
+                }
+                else
+                {
+                    char a = prev[prev.Length - 1], b = cur[0];
+                    bool bothCjk = (a >= '\u4e00' && a <= '\u9fa5') && (b >= '\u4e00' && b <= '\u9fa5');
+                    if (!bothCjk) sb.Append(' ');
+                    sb.Append(cur);
+                }
             }
-            if (has4)
+            return sb.ToString();
+        }
+
+        private static string ExtractSubItemsFromJoined(string joined)
+        {
+            string[] patterns = new string[]
             {
-                foreach (string item in subItems) if (item.Contains("4") || item.Contains("四")) return item;
-            }
-            if (hasReflect)
+                @"(?:收集|收齐|提交|上交|包括|包含|需要交|需交|交齐|材料[：:]|内容[：:]|作业[：:]|资料[：:])[^。；\n]{0,24}[：:]\s*([^，。；\n]{4,64})",
+                @"(?:收集|收齐|提交|上交)(?:好)?(?:本班|全班|大家|各位|同学)?(?:同学)?(?:的)?([^，。；\n]{4,50}(?:、|和|及|与|\+|＋)[^，。；\n]{2,40})"
+            };
+            Regex fillerRx = new Regex(@"放在|文件夹|命名|发邮箱|发至|打分表|截止|压缩包|打包");
+            Regex prefixRx = new Regex(@"^([\u4e00-\u9fa5]{1,4}\d+)[\u4e00-\u9fa5]{1,4}$");
+            foreach (string pat in patterns)
             {
-                foreach (string item in subItems) if (item.Contains("感想") || item.Contains("心得")) return item;
+                foreach (Match m in Regex.Matches(joined, pat))
+                {
+                    string seg = m.Groups[1].Value.Trim();
+                    string[] parts = Regex.Split(seg, @"[、，,+＋]|以及|和|及|与");
+                    List<string> kept = new List<string>();
+                    foreach (string rawPart in parts)
+                    {
+                        string p = StripQuotes(rawPart).Trim();
+                        p = Regex.Replace(p, @"^(?:以及|还有|包括|包含|并|请)", "").Trim();
+                        if (p.Length > 2) p = Regex.Replace(p, @"(?:材料|文件|文档|等)$", "").Trim();
+                        if (p.Length < 2 || p.Length > 14 || fillerRx.IsMatch(p)) continue;
+                        if (p.Length == 2 && kept.Count > 0)
+                        {
+                            Match pm = prefixRx.Match(kept[kept.Count - 1]);
+                            if (pm.Success && !p.StartsWith(pm.Groups[1].Value)) p = pm.Groups[1].Value + p;
+                        }
+                        bool dup = false;
+                        foreach (string ex in kept) if (string.Equals(ex, p, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                        if (!dup) kept.Add(p);
+                    }
+                    if (kept.Count >= 2 && kept.Count <= 8) return string.Join("、", kept.ToArray());
+                }
             }
             return "";
         }
@@ -1152,39 +1344,74 @@ namespace Pharm02Collector
         public static NoticeInfo ParseNotice(string text, string groupName)
         {
             string grp = string.IsNullOrWhiteSpace(groupName) ? CLASS_NAME : groupName.Trim();
-            string raw = (text ?? "").Trim();
-            NoticeInfo info = new NoticeInfo { taskName = "", deadline = "", template = "", zipName = "", summary = "", email = "", subItemsText = "" };
-            if (raw.Length == 0) return info;
-            string flat = Regex.Replace(raw, @"\s+", " ");
+            string cleaned = CleanOcrText(text ?? "");
+            NoticeInfo info = new NoticeInfo { taskName = "", deadline = "", template = "", zipName = "", summary = "", email = "", subItemsText = "", attachmentsText = "" };
+            if (cleaned.Length == 0) return info;
+            string joined = JoinWrappedNoticeLines(cleaned);
+            string flat = Regex.Replace(cleaned, @"\s+", " ");
             info.summary = flat.Length > 60 ? flat.Substring(0, 60) : flat;
-            Match em = Regex.Match(raw, @"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}");
+
+            Match em = Regex.Match(cleaned, @"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}");
             if (em.Success) info.email = em.Value;
-            if (Regex.IsMatch(raw, @"实践\s*2\s*感想") && Regex.IsMatch(raw, @"实践\s*4\s*感想"))
+
+            // Generic file/attachment list extraction
+            List<string> atts = new List<string>();
+            HashSet<string> attSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string zipFromList = "";
+            Regex fnRx = new Regex(@"([^\r\n\\/:*?""<>|]{2,48}\.(?:zip|rar|7z|xlsx?|docx?|wps|pdf|pptx?|png|jpe?g))(?![A-Za-z0-9])", RegexOptions.IgnoreCase);
+            foreach (string ln in cleaned.Split('\n'))
             {
-                info.taskName = "实践作业";
-                info.subItemsText = Regex.IsMatch(raw, @"证明|材料") ? "实践2感想、实践4感想、实践4证明" : "实践2感想、实践4感想";
-                info.template = "{学号}-{姓名}-{任务名}";
+                foreach (Match fm in fnRx.Matches(ln))
+                {
+                    string fn = fm.Groups[1].Value.Trim();
+                    fn = Regex.Replace(fn, @"^\s*(?:\d+[\.、）\)]\s*|[•·\-\*\[\]\(\)口回囚□■▪▫@©#]+\s*)", "").Trim();
+                    fn = Regex.Replace(fn, @"^0(?=[\u4e00-\u9fa5])", "").Trim();
+                    fn = Regex.Replace(fn, @"^[A-Za-z0-9口回囚□■▪▫\W]{1,2}\s+(?=[\u4e00-\u9fa5]|[Xx]{2,}班)", "").Trim();
+                    fn = Regex.Replace(fn, @"专业班级|班级|[Xx某]{1,3}班", grp);
+                    if (fn.Length < 4) continue;
+                    if (attSet.Add(fn)) atts.Add(fn);
+                    if (zipFromList.Length == 0 && fn.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        zipFromList = fn.Substring(0, fn.Length - 4).Trim();
+                }
             }
-            Match bm = Regex.Match(raw, @"[《「]([^》」]{2,24})[》」]");
-            if (bm.Success && info.taskName.Length == 0) info.taskName = StripQuotes(bm.Groups[1].Value);
-            else if (info.taskName.Length == 0)
+            if (atts.Count > 0) info.attachmentsText = string.Join("\n", atts.ToArray());
+
+            // Generic multi-item extraction
+            info.subItemsText = ExtractSubItemsFromJoined(joined);
+
+            // Task name: 《…》/「…」 → zipFromList stem → verb clause
+            Match bm = Regex.Match(joined, @"[《「]([^》」]{2,24})[》」]");
+            if (bm.Success) info.taskName = StripQuotes(bm.Groups[1].Value);
+            else if (zipFromList.Length > 0)
             {
-                Match tm = Regex.Match(raw, @"(?:收集|提交|上交|交一下|主题为|任务[：:]\s*)(?:本班|大家|全班)?(?:的)?([^，。；\n]{2,24})");
+                string tn = zipFromList;
+                if (tn.StartsWith(grp, StringComparison.OrdinalIgnoreCase)) tn = tn.Substring(grp.Length);
+                tn = tn.TrimStart('-', '_', ' ', '—');
+                if (tn.Length > 0) info.taskName = tn;
+            }
+            if (info.taskName.Length == 0)
+            {
+                Match tm = Regex.Match(joined, @"(?:收集|收齐|提交|上交|交一下|主题为|任务[：:]\s*)(?:好)?(?:本班|大家|全班)?(?:同学)?(?:的)?([^，。；：\n]{2,20})");
                 if (tm.Success) info.taskName = Regex.Replace(StripQuotes(tm.Groups[1].Value), @"\s*(?:word|pdf|excel|ppt|docx?|xlsx?|pptx?|文档|材料|附件)$", "", RegexOptions.IgnoreCase).Trim();
             }
-            Match dm = Regex.Match(raw, @"(?:于|在)?((?:今天|今晚|明天|明晚|后天|本周[一二三四五六日天]|下周[一二三四五六日天]|\d{1,2}\s*月\s*\d{1,2}\s*[日号])[^，。；\n]{0,14}(?:前|之前|截止))");
+
+            Match dm = Regex.Match(joined, @"(?:于|在)?((?:今天|今晚|明天|明晚|后天|本周[一二三四五六日天]|下周[一二三四五六日天]|\d{1,2}\s*月\s*\d{1,2}\s*[日号])[^，。；\n]{0,14}(?:前|之前|截止))");
             if (dm.Success) info.deadline = Regex.Replace(StripQuotes(dm.Groups[1].Value), @"\s+", "");
+
             Regex tplRx = new Regex(@"(?:个人文件|文件|附件|文档|截图|图片)?\s*命名(?:为|格式|要求)?[：:是为\s]*[“""「《]?([^”""」》，。；\n]{3,36})");
-            foreach (Match m in tplRx.Matches(raw))
+            foreach (Match m in tplRx.Matches(joined))
             {
                 int start = Math.Max(0, m.Index - 6);
-                if (Regex.IsMatch(raw.Substring(start, Math.Min(raw.Length - start, (m.Index - start) + 4)), @"(?:压缩包|打包|总文件|文件夹)")) continue;
+                if (Regex.IsMatch(joined.Substring(start, Math.Min(joined.Length - start, (m.Index - start) + 4)), @"(?:压缩包|打包|总文件|文件夹)")) continue;
                 string cand = Regex.Replace(ReplaceNoticeTokens(m.Groups[1].Value), @"\.(?:doc|docx|pdf|png|jpe?g|xlsx?|pptx?|zip|rar)$", "", RegexOptions.IgnoreCase).Trim();
                 if (cand.Length > 0) { info.template = cand; break; }
             }
-            Match zm = Regex.Match(raw, @"(?:压缩包|打包|总文件|文件夹)(?:命名|名称|名)?(?:为|要求)?[：:是为\s]*[“""「《]?([^”""」》，。；\n]{2,40})");
-            if (zm.Success) info.zipName = Regex.Replace(Regex.Replace(StripQuotes(zm.Groups[1].Value), @"专业班级|班级|[Xx某]{1,2}班", grp), @"\.(?:zip|rar|7z)$", "", RegexOptions.IgnoreCase).Trim();
-            else if (info.taskName.Length > 0) info.zipName = grp + (info.subItemsText.Length > 0 ? Sanitize(info.taskName) : "-" + Sanitize(info.taskName));
+            if (info.template.Length == 0 && info.subItemsText.Length > 0) info.template = "{学号}-{姓名}-{任务名}";
+
+            Match zm = Regex.Match(joined, @"(?:压缩包|打包|总文件|文件夹)(?:命名|名称|名)?(?:为|要求)?[：:是为\s]*[“""「《]?([^”""」》，。；\n]{2,40})");
+            if (zm.Success) info.zipName = Regex.Replace(Regex.Replace(StripQuotes(zm.Groups[1].Value), @"专业班级|班级|[Xx某]{1,3}班", grp), @"\.(?:zip|rar|7z)$", "", RegexOptions.IgnoreCase).Trim();
+            else if (zipFromList.Length > 0) info.zipName = zipFromList;
+            else if (info.taskName.Length > 0) info.zipName = grp + "-" + Sanitize(info.taskName);
             return info;
         }
 
@@ -1576,6 +1803,7 @@ namespace Pharm02Collector
         private string _saveRoot, _template, _manifestUrl;
         private string _deadline = "", _customZipName = "", _targetEmail = "", _activeSubItem = "", _activeView = "overview", _rosterFilter = "all";
         private List<string> _subItems = new List<string>();
+        private List<string> _extraAttachments = new List<string>();
         private readonly Panel _subItemBar;
         private string _selectedStudentId = "", _pendingFilePath = "", _latestImagePath = "", _lastSavedPath = "";
         private readonly HashSet<string> _selectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -3307,8 +3535,23 @@ namespace Pharm02Collector
 
         private void ShowEmailHelperDialog(string zipPath, FolderStatus st)
         {
-            string subject = Core.Sanitize(_activeGroup.name) + "实践作业材料";
-            string body = string.Format("老师您好！\r\n这是{0}本次实践作业的汇总材料，共包含以下 5 项文件：\r\n1. {1}\r\n2. 实践1-4 心理健康实践课程打分表.xlsx（可参考本软件导出的核对表填写）\r\n3. 实践2方案.wps\r\n4. 实践2签到表.wps\r\n5. 实践2现场照片.docx\r\n\r\n当前全齐：{2} / {3} 人。\r\n辛苦老师查收！", _activeGroup.name, Path.GetFileName(zipPath), st.Submitted.Count, _roster.Count);
+            string tLabel = string.IsNullOrWhiteSpace(_inTask.Value) ? "本次资料" : _inTask.Value.Trim();
+            string subject = Core.Sanitize(_activeGroup.name) + "-" + tLabel;
+            List<string> fileLines = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string zipName = Path.GetFileName(zipPath);
+            fileLines.Add(zipName);
+            seen.Add(zipName);
+            foreach (string att in _extraAttachments)
+            {
+                string trimmed = (att ?? "").Trim();
+                if (trimmed.Length == 0 || seen.Contains(trimmed)) continue;
+                seen.Add(trimmed);
+                fileLines.Add(trimmed);
+            }
+            StringBuilder listSb = new StringBuilder();
+            for (int i = 0; i < fileLines.Count; i++) listSb.AppendLine((i + 1) + ". " + fileLines[i]);
+            string body = string.Format("老师您好！\r\n这是{0}「{1}」的汇总材料，共包含以下 {2} 项文件：\r\n{3}\r\n当前全齐：{4} / {5} 人。\r\n辛苦老师查收！", _activeGroup.name, tLabel, fileLines.Count, listSb.ToString().TrimEnd(), st.Submitted.Count, _roster.Count);
 
             Form dlg = new Form { Text = "发邮箱助手", ClientSize = new System.Drawing.Size(500, 326), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
             dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
@@ -3331,37 +3574,32 @@ namespace Pharm02Collector
 
         private void ShowNoticeDialog()
         {
-            Form dlg = new Form { Text = "识别通知要求", ClientSize = new System.Drawing.Size(520, 496), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font };
+            Form dlg = new Form { Text = "识别通知要求", ClientSize = new System.Drawing.Size(520, 520), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = _bg, Font = Font, AllowDrop = true, KeyPreview = true };
             dlg.HandleCreated += delegate { Native.BlendTitleBar(dlg.Handle, _bg); };
-            dlg.Controls.Add(new Label { Text = "粘贴通知文字（也可直接点右侧一键模板）", ForeColor = _muted, Location = new System.Drawing.Point(20, 16), AutoSize = true });
-            AppleButton bPreset = new AppleButton { Text = "套用「心理实践作业」模板", Amber = true, CornerRadius = 8, Location = new System.Drawing.Point(304, 10), Size = new System.Drawing.Size(196, 30), Font = new Font("Microsoft YaHei UI", 8.5f, System.Drawing.FontStyle.Bold) };
-            dlg.Controls.Add(bPreset);
+            dlg.Controls.Add(new Label { Text = "粘贴文字、拖入通知截图，或按 Ctrl+V 直接粘贴截图", ForeColor = _muted, Location = new System.Drawing.Point(20, 16), AutoSize = true });
+            AppleButton bPick = new AppleButton { Text = "选图片识别", Primary = true, CornerRadius = 8, Location = new System.Drawing.Point(378, 10), Size = new System.Drawing.Size(122, 30), Font = new Font("Microsoft YaHei UI", 8.5f, System.Drawing.FontStyle.Bold) };
+            dlg.Controls.Add(bPick);
 
-            TextBox tbRaw = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Location = new System.Drawing.Point(20, 46), Size = new System.Drawing.Size(480, 106) };
+            TextBox tbRaw = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, AllowDrop = true, Location = new System.Drawing.Point(20, 46), Size = new System.Drawing.Size(480, 106) };
             dlg.Controls.Add(tbRaw);
-            dlg.Controls.Add(new Label { Text = "任务名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 174), AutoSize = true });
-            AppleInput inT = new AppleInput { Location = new System.Drawing.Point(104, 166), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "截止时间", ForeColor = _muted, Location = new System.Drawing.Point(20, 216), AutoSize = true });
-            AppleInput inD = new AppleInput { Location = new System.Drawing.Point(104, 208), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "多材料子项", ForeColor = _muted, Location = new System.Drawing.Point(20, 258), AutoSize = true });
-            AppleInput inSub = new AppleInput { Value = string.Join("、", _subItems.ToArray()), Location = new System.Drawing.Point(104, 250), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "命名格式", ForeColor = _muted, Location = new System.Drawing.Point(20, 300), AutoSize = true });
-            AppleInput inTpl = new AppleInput { Location = new System.Drawing.Point(104, 292), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "压缩包名", ForeColor = _muted, Location = new System.Drawing.Point(20, 342), AutoSize = true });
-            AppleInput inZ = new AppleInput { Location = new System.Drawing.Point(104, 334), Size = new System.Drawing.Size(396, 34) };
-            dlg.Controls.Add(new Label { Text = "发给邮箱", ForeColor = _muted, Location = new System.Drawing.Point(20, 384), AutoSize = true });
-            AppleInput inEmail = new AppleInput { Value = _targetEmail, Location = new System.Drawing.Point(104, 376), Size = new System.Drawing.Size(396, 34) };
+            Label lblOcr = new Label { Text = "支持 .png / .jpg / .jpeg / .bmp / .webp 截图离线识别", ForeColor = _muted, Font = new Font("Microsoft YaHei UI", 8.5f), Location = new System.Drawing.Point(20, 156), Size = new System.Drawing.Size(480, 20) };
+            dlg.Controls.Add(lblOcr);
+
+            dlg.Controls.Add(new Label { Text = "任务名称", ForeColor = _muted, Location = new System.Drawing.Point(20, 192), AutoSize = true });
+            AppleInput inT = new AppleInput { Location = new System.Drawing.Point(104, 184), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "截止时间", ForeColor = _muted, Location = new System.Drawing.Point(20, 234), AutoSize = true });
+            AppleInput inD = new AppleInput { Location = new System.Drawing.Point(104, 226), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "多材料子项", ForeColor = _muted, Location = new System.Drawing.Point(20, 276), AutoSize = true });
+            AppleInput inSub = new AppleInput { Value = string.Join("、", _subItems.ToArray()), Location = new System.Drawing.Point(104, 268), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "命名格式", ForeColor = _muted, Location = new System.Drawing.Point(20, 318), AutoSize = true });
+            AppleInput inTpl = new AppleInput { Location = new System.Drawing.Point(104, 310), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "压缩包名", ForeColor = _muted, Location = new System.Drawing.Point(20, 360), AutoSize = true });
+            AppleInput inZ = new AppleInput { Location = new System.Drawing.Point(104, 352), Size = new System.Drawing.Size(396, 34) };
+            dlg.Controls.Add(new Label { Text = "发给邮箱", ForeColor = _muted, Location = new System.Drawing.Point(20, 402), AutoSize = true });
+            AppleInput inEmail = new AppleInput { Value = _targetEmail, Location = new System.Drawing.Point(104, 394), Size = new System.Drawing.Size(396, 34) };
             dlg.Controls.Add(inT); dlg.Controls.Add(inD); dlg.Controls.Add(inSub); dlg.Controls.Add(inTpl); dlg.Controls.Add(inZ); dlg.Controls.Add(inEmail);
 
-            bPreset.Click += delegate
-            {
-                inT.Value = "实践作业";
-                inD.Value = "12月26号前";
-                inSub.Value = "实践2感想、实践4感想、实践4证明";
-                inTpl.Value = "{学号}-{姓名}-{任务名}";
-                inZ.Value = Core.Sanitize(_activeGroup.name) + "实践作业";
-                inEmail.Value = "1732483335@qq.com";
-            };
+            List<string> parsedAttachments = new List<string>(_extraAttachments);
             tbRaw.TextChanged += delegate
             {
                 NoticeInfo info = Core.ParseNotice(tbRaw.Text, _activeGroup.name);
@@ -3371,11 +3609,106 @@ namespace Pharm02Collector
                 if (!string.IsNullOrEmpty(info.template)) inTpl.Value = info.template;
                 if (!string.IsNullOrEmpty(info.zipName)) inZ.Value = info.zipName;
                 if (!string.IsNullOrEmpty(info.email)) inEmail.Value = info.email;
+                parsedAttachments.Clear();
+                if (!string.IsNullOrEmpty(info.attachmentsText))
+                {
+                    foreach (string ln in info.attachmentsText.Split('\n'))
+                        if (!string.IsNullOrWhiteSpace(ln)) parsedAttachments.Add(ln.Trim());
+                }
             };
+
+            Action<string, bool> runOcr = delegate(string imgPath, bool deleteAfter)
+            {
+                bPick.Enabled = false;
+                lblOcr.ForeColor = _muted;
+                lblOcr.Text = "正在离线识别图片文字…";
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string err;
+                    string txt = Core.OcrImageFile(imgPath, out err);
+                    if (deleteAfter) { try { File.Delete(imgPath); } catch { } }
+                    if (dlg.IsDisposed || !dlg.IsHandleCreated) return;
+                    try
+                    {
+                        dlg.BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (dlg.IsDisposed) return;
+                            bPick.Enabled = true;
+                            if (!string.IsNullOrEmpty(err))
+                            {
+                                lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                                lblOcr.Text = err;
+                                return;
+                            }
+                            inT.Value = ""; inD.Value = ""; inSub.Value = ""; inTpl.Value = ""; inZ.Value = ""; inEmail.Value = "";
+                            parsedAttachments.Clear();
+                            tbRaw.Text = txt;
+                            lblOcr.ForeColor = Color.FromArgb(30, 126, 52);
+                            lblOcr.Text = "识别完成，请确认下方字段后点「确认套用」" + (parsedAttachments.Count > 0 ? "（已识别 " + parsedAttachments.Count + " 个附件名）" : "");
+                        });
+                    }
+                    catch { }
+                });
+            };
+
+            bPick.Click += delegate
+            {
+                using (OpenFileDialog ofd = new OpenFileDialog { Title = "选择通知截图", Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.webp" })
+                {
+                    if (ofd.ShowDialog(dlg) == DialogResult.OK) runOcr(ofd.FileName, false);
+                }
+            };
+
+            HashSet<string> ocrExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".bmp", ".webp" };
+            DragEventHandler onDragEnter = delegate(object s, System.Windows.Forms.DragEventArgs e)
+            {
+                if (e.Data.GetDataPresent(System.Windows.Forms.DataFormats.FileDrop))
+                    e.Effect = System.Windows.Forms.DragDropEffects.Copy;
+            };
+            DragEventHandler onDragDrop = delegate(object s, System.Windows.Forms.DragEventArgs e)
+            {
+                string[] files = e.Data.GetData(System.Windows.Forms.DataFormats.FileDrop) as string[];
+                if (files == null || files.Length == 0) return;
+                string f = files[0];
+                string ext = Path.GetExtension(f);
+                if (ocrExts.Contains(ext)) runOcr(f, false);
+                else if (string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { tbRaw.Text = File.ReadAllText(f, Encoding.UTF8); lblOcr.Text = "已载入文本文件，请确认下方字段"; }
+                    catch (Exception ex) { lblOcr.Text = "读取失败：" + ex.Message; }
+                }
+                else
+                {
+                    lblOcr.ForeColor = Color.FromArgb(196, 62, 52);
+                    lblOcr.Text = "请拖入图片（png/jpg/bmp/webp）或 .txt 文本文件";
+                }
+            };
+            dlg.DragEnter += onDragEnter; dlg.DragDrop += onDragDrop;
+            tbRaw.DragEnter += onDragEnter; tbRaw.DragDrop += onDragDrop;
+
+            dlg.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Control && e.KeyCode == Keys.V && System.Windows.Forms.Clipboard.ContainsImage())
+                {
+                    e.Handled = true; e.SuppressKeyPress = true;
+                    try
+                    {
+                        using (System.Drawing.Image img = System.Windows.Forms.Clipboard.GetImage())
+                        {
+                            if (img == null) return;
+                            string tmpPng = Path.Combine(Path.GetTempPath(), "pharm02_ocr_" + Guid.NewGuid().ToString("N") + ".png");
+                            img.Save(tmpPng, ImageFormat.Png);
+                            runOcr(tmpPng, true);
+                        }
+                    }
+                    catch (Exception ex) { lblOcr.Text = "读取剪贴板图片失败：" + ex.Message; }
+                }
+            };
+
             // Pre-fill from 备注 bar if user already pasted notice text there
             if (!string.IsNullOrWhiteSpace(_inSummary.Value)) tbRaw.Text = _inSummary.Value;
 
-            AppleButton bApply = new AppleButton { Text = "确认套用", Primary = true, Pill = true, Location = new System.Drawing.Point(364, 434), Size = new System.Drawing.Size(136, 38) };
+            AppleButton bApply = new AppleButton { Text = "确认套用", Primary = true, Pill = true, Location = new System.Drawing.Point(364, 456), Size = new System.Drawing.Size(136, 38) };
             bApply.Click += delegate
             {
                 string oldTpl = _template;
@@ -3384,6 +3717,7 @@ namespace Pharm02Collector
                 _subItems = Core.ParseSubItems(inSub.Value);
                 _activeSubItem = "";
                 _targetEmail = (inEmail.Value ?? "").Trim();
+                _extraAttachments = new List<string>(parsedAttachments);
                 if (!string.IsNullOrWhiteSpace(inTpl.Value)) { _template = inTpl.Value.Trim(); _setTpl.Value = _template; SaveGroups(); SaveConfig(); }
                 if (!string.IsNullOrWhiteSpace(inZ.Value)) _customZipName = inZ.Value.Trim();
                 if (string.IsNullOrWhiteSpace(_inSummary.Value) && !string.IsNullOrWhiteSpace(tbRaw.Text))
@@ -3397,7 +3731,10 @@ namespace Pharm02Collector
                 MaybeOfferBatchRename(oldTpl, _template);
             };
             dlg.Controls.Add(bApply);
-            dlg.ShowDialog(this);
+            bool wasPaused = _paused;
+            _paused = true;
+            try { dlg.ShowDialog(this); }
+            finally { _paused = wasPaused; }
         }
 
         private void ShowMissingDialog()
@@ -3612,7 +3949,19 @@ namespace Pharm02Collector
                     if (!pCsvTxt.Contains("实践2感想") || !pCsvTxt.Contains("实践4感想") || !pCsvTxt.Contains("实践4证明") || !pCsvTxt.Contains("完成数") || !pCsvTxt.Contains("1/3") || !pCsvTxt.Contains("全齐"))
                         throw new Exception("multi-item ExportCsv failed");
 
-                    File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 multiItem=ok fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
+                    // Noisy OCR cleanup + generic multi-item parse checks
+                    NoticeInfo ocrNi = Core.ParseNotice("4 ． 在 12 月 26 号 前 收 集 好 本 班 同 学 实 践 作 业 ： 实 践 2 感 想 和 实 践 4 感 想 和 证 明 材\n料\n6 ． 发 邮 箱 1732483335@qq “ m\nXXX班实践作业.zip\n实践2方案.wps", "药学02班");
+                    if (ocrNi.deadline != "12月26号前" || ocrNi.email != "1732483335@qq.com" || ocrNi.subItemsText != "实践2感想、实践4感想、实践4证明" || ocrNi.zipName != "药学02班实践作业" || ocrNi.attachmentsText == null || !ocrNi.attachmentsText.Contains("实践2方案.wps"))
+                        throw new Exception("ocr notice parse failed: " + ocrNi.deadline + "|" + ocrNi.email + "|" + ocrNi.subItemsText + "|" + ocrNi.zipName + "|" + ocrNi.attachmentsText);
+
+                    NoticeInfo genNi = Core.ParseNotice("通知：请在下周三前收齐本班《安全教育》资料：观看截图、学习心得和承诺书，发至 teacher@usc.edu.cn", "药学02班");
+                    if (genNi.taskName != "安全教育" || genNi.deadline != "下周三前" || genNi.subItemsText != "观看截图、学习心得、承诺书" || genNi.email != "teacher@usc.edu.cn")
+                        throw new Exception("generic notice parse failed: " + genNi.taskName + "|" + genNi.deadline + "|" + genNi.subItemsText + "|" + genNi.email);
+                    List<string> gSubs = Core.ParseSubItems(genNi.subItemsText);
+                    if (Core.MatchSubItem(gSubs, "张少博-承诺书.docx", false) != "承诺书" || Core.MatchSubItem(gSubs, "张少博-视频.png", true) != "观看截图")
+                        throw new Exception("generic MatchSubItem failed");
+
+                    File.WriteAllText(reportPath, "SELFTEST_OK v=" + Core.APP_VERSION + " exeBytes=" + new FileInfo(Application.ExecutablePath).Length + " roster=32 ocrParse=ok genericNotice=ok multiItem=ok fuzzy=ok groups=ok extract=ok formatUnify=ok notice=ok csv=ok zip=ok rename=ok thumb=ok update=9.9.9 layout=ok", Encoding.UTF8);
                     return 0;
                 }
                 finally { try { Directory.Delete(scratch, true); } catch { } }
@@ -3624,6 +3973,30 @@ namespace Pharm02Collector
         static int Main(string[] args)
         {
             if (args.Length >= 2 && args[0] == "--selftest") return RunSelfTest(args[1]);
+            if (args.Length >= 3 && args[0] == "--ocr")
+            {
+                string err;
+                string txt = Core.OcrImageFile(args[1], out err);
+                if (!string.IsNullOrEmpty(err))
+                {
+                    File.WriteAllText(args[2], "OCR_FAIL: " + err, Encoding.UTF8);
+                    return 1;
+                }
+                NoticeInfo ni = Core.ParseNotice(txt, Core.CLASS_NAME);
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("OCR_OK");
+                sb.AppendLine("taskName=" + ni.taskName);
+                sb.AppendLine("deadline=" + ni.deadline);
+                sb.AppendLine("subItemsText=" + ni.subItemsText);
+                sb.AppendLine("template=" + ni.template);
+                sb.AppendLine("zipName=" + ni.zipName);
+                sb.AppendLine("email=" + ni.email);
+                sb.AppendLine("attachmentsText=" + (ni.attachmentsText ?? "").Replace("\n", " | "));
+                sb.AppendLine("---RAW---");
+                sb.AppendLine(txt);
+                File.WriteAllText(args[2], sb.ToString(), Encoding.UTF8);
+                return 0;
+            }
             if (args.Length >= 2 && args[0] == "--detect-chat")
             {
                 string rPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "roster.json");
