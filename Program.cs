@@ -613,7 +613,7 @@ namespace Pharm02Collector
     // -------- Pure Core Engine --------
     static class Core
     {
-        public const string APP_VERSION = "4.2.0";
+        public const string APP_VERSION = "4.2.1";
         public const string DEFAULT_AI_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
         public const string DEFAULT_AI_MODEL = "deepseek-v4.1-flash-1214";
         public const string CLASS_NAME = "药学02班";
@@ -1351,9 +1351,9 @@ namespace Pharm02Collector
             {
                 int w = src.Width, h = src.Height;
                 int maxSide = Math.Max(w, h);
-                if (maxSide > 1600)
+                if (maxSide > 1024)
                 {
-                    double r = 1600.0 / maxSide;
+                    double r = 1024.0 / maxSide;
                     w = Math.Max(1, (int)Math.Round(w * r));
                     h = Math.Max(1, (int)Math.Round(h * r));
                 }
@@ -1371,7 +1371,7 @@ namespace Pharm02Collector
                     {
                         using (System.Drawing.Imaging.EncoderParameters ep = new System.Drawing.Imaging.EncoderParameters(1))
                         {
-                            ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L);
+                            ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 78L);
                             bmp.Save(ms, jpgCodec, ep);
                         }
                         return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
@@ -1493,58 +1493,73 @@ namespace Pharm02Collector
             };
         }
 
+        private static void ApplyFastModelParams(Dictionary<string, object> payload, string model, int maxTokens)
+        {
+            payload["max_tokens"] = maxTokens;
+            string m = (model ?? "").Trim();
+            if (m.StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase) || m.StartsWith("qwen3", StringComparison.OrdinalIgnoreCase))
+                payload["enable_thinking"] = false;
+        }
+
         private static string PostChatCompletion(string apiUrl, string apiKey, Dictionary<string, object> payload, int timeoutMs, out int statusCode, out string error)
         {
             statusCode = 0; error = "";
             string endpoint = NormalizeChatUrl(apiUrl);
             if (endpoint.Length == 0) { error = "未填写接口地址"; return ""; }
-            try
+            string body = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 }.Serialize(payload);
+            byte[] bytes = Encoding.UTF8.GetBytes(body);
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(endpoint);
-                req.Method = "POST";
-                req.ContentType = "application/json; charset=utf-8";
-                req.Timeout = timeoutMs;
-                req.ReadWriteTimeout = timeoutMs;
-                req.UserAgent = "Pharm02Collector/" + APP_VERSION;
-                if (!string.IsNullOrWhiteSpace(apiKey))
-                    req.Headers["Authorization"] = "Bearer " + apiKey.Trim();
-                string body = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 }.Serialize(payload);
-                byte[] bytes = Encoding.UTF8.GetBytes(body);
-                req.ContentLength = bytes.Length;
-                using (Stream st = req.GetRequestStream()) st.Write(bytes, 0, bytes.Length);
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                statusCode = 0; error = "";
+                try
                 {
-                    statusCode = (int)resp.StatusCode;
-                    return ExtractChatContent(sr.ReadToEnd(), out error);
-                }
-            }
-            catch (WebException wex)
-            {
-                HttpWebResponse hwr = wex.Response as HttpWebResponse;
-                string detail = "";
-                if (hwr != null)
-                {
-                    statusCode = (int)hwr.StatusCode;
-                    try
+                    ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(endpoint);
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.Timeout = timeoutMs;
+                    req.ReadWriteTimeout = timeoutMs;
+                    req.UserAgent = "Pharm02Collector/" + APP_VERSION;
+                    if (!string.IsNullOrWhiteSpace(apiKey))
+                        req.Headers["Authorization"] = "Bearer " + apiKey.Trim();
+                    req.ContentLength = bytes.Length;
+                    using (Stream st = req.GetRequestStream()) st.Write(bytes, 0, bytes.Length);
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                     {
-                        using (StreamReader sr = new StreamReader(hwr.GetResponseStream(), Encoding.UTF8))
-                            detail = sr.ReadToEnd();
+                        statusCode = (int)resp.StatusCode;
+                        return ExtractChatContent(sr.ReadToEnd(), out error);
                     }
-                    catch { }
                 }
-                if (detail.Length > 180) detail = detail.Substring(0, 180);
-                error = statusCode > 0
-                    ? ("HTTP " + statusCode + (detail.Length > 0 ? "：" + Regex.Replace(detail, @"\s+", " ") : ""))
-                    : wex.Message;
-                return "";
+                catch (WebException wex)
+                {
+                    HttpWebResponse hwr = wex.Response as HttpWebResponse;
+                    string detail = "";
+                    if (hwr != null)
+                    {
+                        statusCode = (int)hwr.StatusCode;
+                        try
+                        {
+                            using (StreamReader sr = new StreamReader(hwr.GetResponseStream(), Encoding.UTF8))
+                                detail = sr.ReadToEnd();
+                        }
+                        catch { }
+                    }
+                    if (detail.Length > 180) detail = detail.Substring(0, 180);
+                    error = statusCode > 0
+                        ? ("HTTP " + statusCode + (detail.Length > 0 ? "：" + Regex.Replace(detail, @"\s+", " ") : ""))
+                        : wex.Message;
+                    if (statusCode == 0 && attempt == 0) { Thread.Sleep(250); continue; }
+                    return "";
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                    if (attempt == 0) { Thread.Sleep(250); continue; }
+                    return "";
+                }
             }
-            catch (Exception ex)
-            {
-                error = ex.Message;
-                return "";
-            }
+            return "";
         }
 
         private static string ExtractChatContent(string respJson, out string error)
@@ -1596,8 +1611,7 @@ namespace Pharm02Collector
             Dictionary<string, object> payload = new Dictionary<string, object>();
             payload["model"] = model.Trim();
             payload["messages"] = new object[] { msg };
-            payload["max_tokens"] = 64;
-            if (model.Trim().StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)) payload["reasoning_effort"] = "low";
+            ApplyFastModelParams(payload, model, 64);
             int code; string err;
             string reply = PostChatCompletion(apiUrl, apiKey, payload, 15000, out code, out err);
             if (!string.IsNullOrEmpty(err)) { message = "连接失败：" + err; return false; }
@@ -1610,8 +1624,8 @@ namespace Pharm02Collector
             cleanText = ""; modeNote = ""; error = "";
             string grp = string.IsNullOrWhiteSpace(groupName) ? CLASS_NAME : groupName.Trim();
             string sysPrompt =
-                "你是高校班级收作业通知解析助手，当前班级为「" + grp + "」。请理解通知截图或文字，忽略手机时间/信号/电量/编辑/阅读模式/工具栏等无关界面文字，只输出一个合法 JSON 对象（不要 markdown 代码块或额外解释），字段如下：\n" +
-                "{\"cleanText\":\"整理后的通知正文与文件列表\",\"taskName\":\"2-10字简洁任务名称（如实践作业、安全教育）\",\"deadline\":\"截止时间原话（如12月26号前），无则空字符串\",\"subItems\":[\"仅列出每位同学需各自上交的多份材料短名（如实践2感想、实践4感想、实践4证明），不要列班委工作步骤；若每人只交1份材料则留空数组[]\"],\"template\":\"仅限个人文件命名模板，必须使用{学号}{姓名}{任务名}{班级}占位符（严禁填.xlsx/.zip文件名），未明确要求时固定填{学号}-{姓名}-{任务名}\",\"zipName\":\"总压缩包名（不含.zip，把XXX班或班级替换为" + grp + "）\",\"email\":\"收件邮箱，无则空字符串\",\"emailSubject\":\"邮件主题要求（把XXX班替换为" + grp + "），无则空字符串\",\"attachments\":[\"最终要发出的所有文件名，把XXX班或班级替换为" + grp + "\"],\"requiredFormat\":\"若明确要求全班统一为某种文件格式，填.pdf/.docx/.jpg/.png之一，否则空字符串\",\"groupByStudentFolder\":false,\"checklist\":[\"除收集同学文件外班委还要自己完成的事，如学习PPT、写方案、填打分表等短句\"],\"specialNotes\":\"其他特殊要求的一句话提醒，无则空字符串\"}";
+                "你是高校班级收作业通知解析助手，当前班级「" + grp + "」。忽略手机状态栏/编辑/阅读模式/工具栏等无关文字，只输出一个紧凑合法 JSON 对象（不要 markdown 代码块或解释）：\n" +
+                "{\"cleanText\":\"1-2句极简要点总结（≤60字）\",\"taskName\":\"2-10字任务名\",\"deadline\":\"截止时间原话，无则空\",\"subItems\":[\"仅列每位同学需各自上交的多份材料短名，如实践2感想、实践4感想、证明材料；不含班委工作步骤；单份则[]\"],\"template\":\"仅限个人文件模板，用{学号}{姓名}{任务名}{班级}，默认{学号}-{姓名}-{任务名}\",\"zipName\":\"总压缩包名不含.zip（XXX班替换为" + grp + "）\",\"email\":\"收件邮箱，无则空\",\"emailSubject\":\"邮件主题要求（XXX班替换为" + grp + "），无则空\",\"attachments\":[\"最终要发出的所有文件名（XXX班替换为" + grp + "）\"],\"requiredFormat\":\".pdf/.docx/.jpg/.png或空\",\"groupByStudentFolder\":false,\"checklist\":[\"班委自己要做的事短句\"],\"specialNotes\":\"一句话提醒，无则空\"}。若通知提到把几项作业放同一个文件夹，groupByStudentFolder设为true。";
             Dictionary<string, object> sysMsg = new Dictionary<string, object>();
             sysMsg["role"] = "system"; sysMsg["content"] = sysPrompt;
 
@@ -1637,8 +1651,8 @@ namespace Pharm02Collector
                 payload["model"] = model.Trim();
                 payload["messages"] = new object[] { sysMsg, userMsg };
                 payload["temperature"] = 0.1;
-                if (model.Trim().StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)) payload["reasoning_effort"] = "low";
-                content = PostChatCompletion(apiUrl, apiKey, payload, 60000, out statusCode, out error);
+                ApplyFastModelParams(payload, model, 900);
+                content = PostChatCompletion(apiUrl, apiKey, payload, 45000, out statusCode, out error);
                 if (string.IsNullOrEmpty(error))
                 {
                     modeNote = "多模态识图";
@@ -1664,8 +1678,8 @@ namespace Pharm02Collector
                 payload["model"] = model.Trim();
                 payload["messages"] = new object[] { sysMsg, userMsg };
                 payload["temperature"] = 0.1;
-                if (model.Trim().StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)) payload["reasoning_effort"] = "low";
-                content = PostChatCompletion(apiUrl, apiKey, payload, 35000, out statusCode, out error);
+                ApplyFastModelParams(payload, model, 900);
+                content = PostChatCompletion(apiUrl, apiKey, payload, 25000, out statusCode, out error);
                 if (!string.IsNullOrEmpty(error)) return null;
                 if (modeNote.Length == 0) modeNote = "文本 AI 理解";
             }
@@ -1716,10 +1730,10 @@ namespace Pharm02Collector
             payload["model"] = model.Trim();
             payload["messages"] = new object[] { sysMsg, userMsg };
             payload["temperature"] = 0.1;
-            if (model.Trim().StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)) payload["reasoning_effort"] = "low";
+            ApplyFastModelParams(payload, model, 900);
 
             int code;
-            string content = PostChatCompletion(apiUrl, apiKey, payload, 35000, out code, out error);
+            string content = PostChatCompletion(apiUrl, apiKey, payload, 25000, out code, out error);
             if (!string.IsNullOrEmpty(error)) return null;
             try
             {

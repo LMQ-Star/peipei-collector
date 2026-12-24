@@ -1,5 +1,5 @@
 {
-  "version": "4.2.0",
+  "version": "4.2.1",
   "exeUrl": "https://lmq-star.github.io/peipei-collector/app.exe|https://fastly.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://gcore.jsdelivr.net/gh/LMQ-Star/peipei-collector@main/app.exe|https://raw.githubusercontent.com/LMQ-Star/peipei-collector/main/app.exe",
-  "notes": "全面按键审计与防误触打磨：修复批量重命名破坏个人子文件夹的BUG；删空后自动清理空文件夹；已收文件支持搜文件夹名、显示学生/文件名与删前确认；催交弹窗支持单项针对性催交且可拉伸；待确认支持直接选择归类子项；打包ZIP改为绿色主按钮并放宽多按钮高DPI宽度"
+  "notes": "AI识别极速升级（约5秒完成）与稳定化：默认关闭模型隐藏思考模式（enable_thinking=false）、截图压缩至1024px/78%减少上传体积、精简输出并增加网络/SSL瞬断自动重试"
 }
